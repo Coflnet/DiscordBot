@@ -9,8 +9,6 @@ namespace Coflnet.Discord;
 /// </summary>
 public class FaqService
 {
-    private const int MaxLoggedMessageLength = 100;
-    private static readonly Regex DiscordUserMention = new(@"<@!?\d+>", RegexOptions.Compiled);
     private readonly ILogger<FaqService> logger;
     private List<FaqEntry> entries = new();
 
@@ -70,8 +68,7 @@ public class FaqService
                         string.Join(", ", entry.Question));
                     continue;
                 }
-                logger.LogInformation("FAQ matched keywords {keywords} for message '{message}'",
-                    string.Join(", ", entry.Question), CreateLogSample(message));
+                logger.LogInformation("FAQ matched keywords {keywords}", string.Join(", ", entry.Question));
                 return entry.Answer;
             }
         }
@@ -79,11 +76,6 @@ public class FaqService
         return null;
     }
 
-    internal static string CreateLogSample(string message)
-    {
-        var sanitized = DiscordUserMention.Replace(message, "@user").ReplaceLineEndings(" ");
-        return sanitized[..Math.Min(sanitized.Length, MaxLoggedMessageLength)];
-    }
 }
 
 public class FaqEntry

@@ -1,3 +1,4 @@
+using Coflnet.DiscordBot.Moderation;
 
 
 // Add services to the container.
@@ -36,6 +37,7 @@ public class DiscordHandler : BackgroundService
     private ChatService chatService;
     private HashSet<string> ChatWebhooks = new();
     private Persistence persistence;
+    private readonly IRetainedMessageStore retainedMessages;
     private UserInfoUpdater userInfoUpdater;
     private FaqService faqService;
     private Dictionary<string, string[]> QuickResponses = new(){
@@ -101,9 +103,10 @@ public class DiscordHandler : BackgroundService
     // MessageContent is privileged and must be enabled for the application in the developer portal.
     internal const GatewayIntents MainIntents = (GatewayIntents.AllUnprivileged | GatewayIntents.MessageContent) & ~GatewayIntents.GuildScheduledEvents;
 
-    public DiscordHandler(ILogger<DiscordHandler> logger, IConfiguration config, IServiceProvider serviceProvider, ChatService chatService, Persistence persistence, UserInfoUpdater userInfoUpdater, FaqService faqService)
+    public DiscordHandler(ILogger<DiscordHandler> logger, IConfiguration config, IServiceProvider serviceProvider, ChatService chatService, Persistence persistence, UserInfoUpdater userInfoUpdater, FaqService faqService, IRetainedMessageStore retainedMessages)
     {
         this.logger = logger;
+        this.retainedMessages = retainedMessages;
         _config = config;
         _serviceProvider = serviceProvider;
         this.chatService = chatService;
@@ -139,6 +142,7 @@ public class DiscordHandler : BackgroundService
         client.Ready += Init;
         client.Disconnected += OnDisconnected;
         client.MessageReceived += msg => OnMessageReceived(msg);
+        client.MessageUpdated += OnMessageUpdated;
         client.InteractionCreated += OnInteractionCreated;
         client.JoinedGuild += OnJoinedGuild;
         await client!.LoginAsync(TokenType.Bot, _config["BotToken"]);
@@ -697,8 +701,88 @@ public class DiscordHandler : BackgroundService
         }
     }
 
+    // Fire and forget: storing must never delay or break moderation. Only ids are logged.
+    private void RetainForModeration(SocketMessage msg, bool isUpdate = false)
+    {
+        if (!retainedMessages.IsEnabled)
+            return;
+        try
+        {
+            var retained = BuildRetainedMessage(msg, isUpdate);
+            if (retained == null)
+                return;
+            _ = SaveRetainedMessage(retained);
+        }
+        catch (System.Exception e)
+        {
+            logger.LogError(e, "Could not retain message {messageId}", msg.Id);
+        }
+    }
+
+    private Task OnMessageUpdated(Cacheable<IMessage, ulong> before, SocketMessage after, ISocketMessageChannel channel)
+    {
+        RetainForModeration(after, isUpdate: true);
+        return Task.CompletedTask;
+    }
+
+    private RetainedMessage? BuildRetainedMessage(SocketMessage msg, bool isUpdate)
+    {
+        var guildId = (msg.Channel as SocketGuildChannel)?.Guild.Id;
+        var user = msg as IUserMessage;
+        var interactionUserId = user?.InteractionMetadata?.UserId;
+        if (isUpdate && !IsNewState(msg, user, interactionUserId != null))
+            return null;
+        var candidate = MessageRetention.CandidateOf(msg, guildId, client?.CurrentUser?.Id ?? 0, interactionUserId, IsPublicChannel(msg.Channel));
+        if (!MessageRetention.ShouldRetain(candidate))
+            return null;
+        var version = isUpdate ? VersionClock.Next(DateTimeOffset.UtcNow) : RetainedMessage.OriginalVersion;
+        return MessageRetention.ToRetained(guildId!.Value, msg.Channel.Id, msg, interactionUserId, version,
+            (section, error) => logger.LogWarning("Could not read {section} of message {messageId}: {errorType}", section, msg.Id, error.GetType().Name));
+    }
+
+    private static bool IsNewState(SocketMessage msg, IUserMessage? user, bool isInteractionResponse) =>
+        MessageRetention.IsCompleteUpdate(msg.Content, msg.Timestamp)
+        && MessageRetention.AcceptsUpdate(user?.EditedTimestamp, isInteractionResponse, msg.Flags);
+
+    // Fails closed: anything that cannot be resolved counts as not public.
+    private bool IsPublicChannel(ISocketMessageChannel channel) => IsPublicChannel((SocketChannel)channel);
+
+    private bool IsPublicChannel(SocketChannel channel)
+    {
+        try
+        {
+            if (channel is SocketThreadChannel thread)
+                return thread.Type != ThreadType.PrivateThread && IsPublicChannel(thread.ParentChannel);
+            if (channel is not SocketGuildChannel guildChannel)
+                return false;
+            var everyone = guildChannel.Guild.EveryoneRole;
+            var perms = everyone.Permissions;
+            var overwrite = guildChannel.GetPermissionOverwrite(everyone);
+            return MessageRetention.EveryoneCanRead(guildChannel is SocketVoiceChannel,
+                perms.ViewChannel, overwrite?.ViewChannel, perms.Connect, overwrite?.Connect);
+        }
+        catch (System.Exception e)
+        {
+            logger.LogWarning(e, "Could not determine visibility of channel {channelId}", channel.Id);
+            return false;
+        }
+    }
+
+    private async Task SaveRetainedMessage(RetainedMessage retained)
+    {
+        try
+        {
+            await retainedMessages.SaveAsync(retained);
+        }
+        catch (System.Exception e)
+        {
+            logger.LogError(e, "Could not store retained message {messageId} in channel {channelId}", retained.MessageId, retained.ChannelId);
+        }
+    }
+
     private async Task OnMessageReceived(SocketMessage msg)
     {
+        RetainForModeration(msg);
         try
         {
             if (msg.Author.IsBot || msg.Author.IsWebhook) return;
@@ -970,8 +1054,8 @@ public class DiscordHandler : BackgroundService
         // #6: Nitro scam link detection (ported from Node.js bot)
         if (IsNitroScamLink(msg.Content))
         {
-            logger.LogInformation("Deleted nitro scam link message {messageId} from {userId} in {channelId}: {messageContent}",
-                msg.Id, msg.Author.Id, msg.Channel.Id, msg.Content);
+            logger.LogInformation("Deleted nitro scam link message {messageId} from {userId} in {channelId}",
+                msg.Id, msg.Author.Id, msg.Channel.Id);
             await msg.DeleteAsync();
             return;
         }

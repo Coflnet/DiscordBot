@@ -40,6 +40,11 @@ public static class BotTelemetry
         return lower == "key" || lower.EndsWith("key") || SensitiveFragments.Any(lower.Contains);
     }
 
+    // Moderators paste scam messages into this option, they must not reach traces.
+    public static bool IsRedactedOption(string commandName, string optionName) =>
+        commandName == Coflnet.DiscordBot.Moderation.MessageHistoryCommands.CommandName
+        && optionName == Coflnet.DiscordBot.Moderation.MessageHistoryCommands.BeforeOptionName;
+
     public static string FormatValue(string? value)
     {
         if (value == null)
@@ -63,7 +68,7 @@ public static class BotTelemetry
         if (info.ChannelId != null)
             tags.Add(new("discord.channel.id", info.ChannelId.Value.ToString()));
         foreach (var (name, value) in info.Options)
-            tags.Add(new($"discord.option.{name}", IsSensitive(name) ? "[redacted]" : FormatValue(value)));
+            tags.Add(new($"discord.option.{name}", IsSensitive(name) || IsRedactedOption(info.Name, name) ? "[redacted]" : FormatValue(value)));
         return tags;
     }
 

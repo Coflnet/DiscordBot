@@ -1,5 +1,6 @@
 
 using Coflnet.Core;
+using Coflnet.DiscordBot.Moderation;
 using Coflnet.Discord;
 using Coflnet.Sky.Api.Client.Api;
 using Coflnet.Sky.McConnect.Api;
@@ -41,6 +42,8 @@ builder.Services.AddSingleton<Coflnet.Sky.Settings.Client.Api.ISettingsApi, Cofl
 builder.Services.AddSingleton<ChatService>();
 builder.Services.AddSingleton<LokiQuery>();
 builder.Services.AddSingleton<Persistence>();
+builder.Services.AddSingleton<IRetainedMessageStore>(di => CreateRetentionStore(di, builder.Configuration));
+builder.Services.AddHostedService<RetentionInitializer>();
 builder.Services.AddSingleton<FaqService>();
 builder.Host.ConfigureApi((context, s, options) =>
 {
@@ -97,3 +100,17 @@ app.UseWebSockets();
 app.MapControllers();
 
 app.Run();
+
+// Without a valid dedicated key nothing is stored (no plaintext fallback) but the bot keeps working.
+static IRetainedMessageStore CreateRetentionStore(IServiceProvider services, IConfiguration configuration)
+{
+    var crypto = RetentionCrypto.TryCreate(configuration[RetainedMessageStore.ConfigKey], out var reason);
+    if (crypto == null)
+    {
+        services.GetRequiredService<ILogger<RetainedMessageStore>>().LogWarning(
+            "Message retention is disabled: {key} is {reason}", RetainedMessageStore.ConfigKey, reason);
+        return new DisabledRetainedMessageStore();
+    }
+    return new RetainedMessageStore(services.GetRequiredService<Cassandra.ISession>(), crypto,
+        services.GetRequiredService<ILogger<RetainedMessageStore>>());
+}

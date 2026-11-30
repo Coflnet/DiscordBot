@@ -27,6 +27,20 @@ public class BotTelemetryTests
         });
     }
 
+    [Test]
+    public void MessageHistoryBeforeOptionIsRedacted()
+    {
+        var info = new InteractionInfo(1, "slash", "message-history", 1, 2, 3,
+            [new("before", "paste of a scam message"), new("count", "5")]);
+        var tags = BotTelemetry.BuildTags(info).ToDictionary(t => t.Key, t => t.Value);
+        Assert.Multiple(() =>
+        {
+            Assert.That(tags["discord.option.before"], Is.EqualTo("[redacted]"));
+            Assert.That(tags["discord.option.count"], Is.EqualTo("5"));
+            Assert.That(BotTelemetry.BuildTags(Info(("before", "kept"))).First(t => t.Key == "discord.option.before").Value, Is.EqualTo("kept"));
+        });
+    }
+
     [TestCase("token")]
     [TestCase("ReviewToken")]
     [TestCase("api_key")]

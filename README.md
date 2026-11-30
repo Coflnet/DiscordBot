@@ -99,3 +99,53 @@ amount at zero. `/reward query` looks up an email's or account's balance
 (pending, outstanding, available, payout threshold) and its most recent ledger
 entries via the read-only `WRITE_TOKEN`-gated balance/ledger endpoints; the raw
 email is only ever hashed client-side, never sent to or stored by the ledger.
+
+## Moderation message retention
+
+Messages of channels that @everyone can see (for voice and stage chat: view and connect) in the
+Coflnet server are kept for 48 hours so moderators can see who wrote messages that scammers deleted,
+using `/message-history` (Manage Messages in the channel). Private channels, private threads, DMs,
+other guilds, ephemeral messages and the bot's own messages are never stored. Messages sent while the
+bot is offline are missed.
+
+- **What**: author id and username, invoking user of app messages, content (complete and unmodified),
+  embeds (including image, thumbnail and author urls), forwarded messages (text, embeds, attachments),
+  components, polls, sticker names, attachment names and URLs, creation time. Attachment files are
+  never downloaded or stored, only the file name and URL text.
+- **Edits**: the original is never overwritten. Every accepted update (an edit with an edit timestamp,
+  or the completed response of a deferred app command) is stored as its own version, keyed by the
+  receive time in unix ms (strictly increasing within the process, 0 is the message as delivered), so a
+  later update such as embed suppression can never replace a fuller version. Duplicate deliveries may
+  add rows. Link previews, pins, loading placeholders and partial updates without content or
+  timestamp are ignored. A loading placeholder that was posted is labelled as such.
+- **Reading**: `/message-history` pages by message, so one message with hundreds of edits cannot hide
+  other messages.
+  - With several messages (`count` 2 to 10, or omitted) each message shows its first and last versions,
+    read within a byte budget of about 600 KiB per message (first and last always, middle versions are
+    dropped first). When versions in between were not read, the note for that message gives the options
+    for the detail mode.
+  - With `count` 1 the command pages through the versions of one message: one contiguous run of at most
+    200 versions or 2 MiB of stored data, starting at the first version. The reply names the options for
+    the next page: `before` (that message id + 1, so the same message is read again), `count` 1 and
+    `after-version`, the version of the last row in the page (unreadable rows included, so the cursor
+    always advances). `after-version` is only valid with `before` and `count` 1. "No further versions
+    follow" is only said when a look-ahead row found nothing. If the message expired between two pages
+    the command says so instead of showing another message. Following the cursor reaches every stored
+    version, one page per command run.
+  - The reply shows at most three versions per message in the body. The complete result of what was
+    read is attached as `message-history.json`; versions are never dropped from it (pages are shortened
+    from their end instead, and the cursor moves back with them).
+- **Where**: Scylla table `retained_messages`. Only channel id, UTC day, message id and version are in
+  clear, everything else is one `payload` blob encrypted with AES-256-GCM (random nonce per message,
+  format version, channel id, message id and version authenticated). Rows expire after 48 hours
+  (table TTL and a TTL on every insert) and leave the disk later when compaction drops the expired
+  sstables. Nothing is exposed over HTTP and message text is never logged.
+- **Key**: `MESSAGE_RETENTION:ENCRYPTION_KEY`, base64 of exactly 32 random bytes, dedicated to this
+  feature. In OpenBao KV the field is named `MESSAGE_RETENTION__ENCRYPTION_KEY` (the loader turns `__`
+  into `:`). Generate it with `openssl rand -base64 32`. Without a valid key nothing is stored and the
+  command says retention is not configured; the bot works as before. Losing or rotating the key makes
+  the stored (up to 48 hours of) messages unreadable, they are skipped and counted in the reply.
+  Creating the table is retried in the background with backoff, nothing is stored until it exists.
+- **Who can read it**: moderators with Manage Messages in the channel via the ephemeral command, and
+  anyone holding both the key and Scylla access. When the reply shortens something, hides versions or
+  attachment URLs are not shown, the complete result is attached as `message-history.json`.
