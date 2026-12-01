@@ -142,7 +142,8 @@ bot is offline are missed.
   sstables. Nothing is exposed over HTTP and message text is never logged.
 - **Key**: `MESSAGE_RETENTION:ENCRYPTION_KEY`, base64 of exactly 32 random bytes, dedicated to this
   feature. In OpenBao KV the field is named `MESSAGE_RETENTION__ENCRYPTION_KEY` (the loader turns `__`
-  into `:`). Generate it with `openssl rand -base64 32`. Without a valid key nothing is stored and the
+  into `:`). `scripts/set-retention-key.sh --execute` creates it there (without `--execute` it only
+  prints the plan), restart the bot afterwards. Without a valid key nothing is stored and the
   command says retention is not configured; the bot works as before. Losing or rotating the key makes
   the stored (up to 48 hours of) messages unreadable, they are skipped and counted in the reply.
   Creating the table is retried in the background with backoff, nothing is stored until it exists.

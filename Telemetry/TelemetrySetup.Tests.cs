@@ -11,13 +11,13 @@ namespace Coflnet.DiscordBot.Telemetry;
 
 public class TelemetrySetupTests
 {
-    private sealed class Collector : BaseProcessor<Activity>
+    internal sealed class Collector : BaseProcessor<Activity>
     {
         public List<Activity> Ended { get; } = new();
         public override void OnEnd(Activity data) { lock (Ended) Ended.Add(data); }
     }
 
-    private static WebApplication BuildLikeProgram(Dictionary<string, string?> settings, Collector? collector = null)
+    internal static WebApplication BuildLikeProgram(Dictionary<string, string?> settings, Collector? collector = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");

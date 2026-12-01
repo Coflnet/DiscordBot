@@ -19,9 +19,27 @@ public static class TelemetrySetup
         // Core 0.7.3 only calls AddOtlpExporter(), and with OpenTelemetry.Exporter 1.16 that ends up on
         // http://localhost:4317 even though OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set, so no span ever left the pod.
         services.AddOptions<OtlpExporterOptions>().Configure<IConfiguration>(ApplyTracesEndpoint);
+        AddRedactionBeforeExporter(services);
         services.ConfigureOpenTelemetryTracerProvider(tracing => tracing
             .AddSource(BotTelemetry.SourceName)
             .SetSampler(new InteractionSampler(new TracingServiceExtention.RationOrTimeBasedSampler(0.03, 60))));
+    }
+
+    /// <summary>
+    /// Discord tokens in the URL path must not be exported. The SDK builds the processor pipeline in the
+    /// order the provider callbacks were registered, and Core registered the OTLP batch exporter before
+    /// us. A processor behind it would run after the activity was queued for export (a race), so the
+    /// callback is moved to the front of the registrations.
+    /// </summary>
+    private static void AddRedactionBeforeExporter(IServiceCollection services)
+    {
+        var countBefore = services.Count;
+        services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddProcessor(new DiscordTokenRedactionProcessor()));
+        var added = services.Skip(countBefore).ToList();
+        foreach (var descriptor in added)
+            services.Remove(descriptor);
+        for (var i = added.Count - 1; i >= 0; i--)
+            services.Insert(0, added[i]);
     }
 
     /// <summary>Applies the traces endpoint/protocol from configuration to the exporter options.</summary>
