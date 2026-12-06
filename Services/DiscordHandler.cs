@@ -65,13 +65,27 @@ public class DiscordHandler : BackgroundService
         @"\.com/invite/complaint(?![\w-])",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private const string InviteScamText = "0P£N";
+
     private static readonly TimeSpan InviteScamMaxMemberAge = TimeSpan.FromDays(2);
 
+    internal static bool HasInviteScamLink(string? content)
+        => !string.IsNullOrEmpty(content) && InviteScamRegex.IsMatch(content);
+
+    internal static bool HasInviteScamText(string? content)
+        => !string.IsNullOrEmpty(content) && content.Contains(InviteScamText, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsInviteScamCandidate(string? content)
+        => HasInviteScamLink(content) || HasInviteScamText(content);
+
+    /// <summary>
+    /// Bans when at least two of: recent join, the "0P£N" ticket text, the invite/complaint link.
+    /// </summary>
     internal static bool ShouldBanInviteScam(string? content, DateTimeOffset? joinedAt, DateTimeOffset now)
     {
-        if (string.IsNullOrEmpty(content) || joinedAt == null)
-            return false;
-        return now - joinedAt.Value < InviteScamMaxMemberAge && InviteScamRegex.IsMatch(content);
+        var recentJoin = joinedAt != null && now - joinedAt.Value < InviteScamMaxMemberAge;
+        bool[] signals = [recentJoin, HasInviteScamText(content), HasInviteScamLink(content)];
+        return signals.Count(s => s) >= 2;
     }
 
     // One-word spam tracking per user (ported from Node.js bot)
@@ -1251,14 +1265,14 @@ public class DiscordHandler : BackgroundService
     internal static bool IsInviteScamGuild(ulong guildId) => guildId == IssueEvidenceService.CoflnetGuildId;
 
     /// <summary>
-    /// Bans freshly joined accounts posting the ".com/invite/complaint" scam link.
+    /// Bans accounts posting the "0P£N-A-TlCk£T" / ".com/invite/complaint" scam (see <see cref="ShouldBanInviteScam"/>).
     /// </summary>
     /// <returns>true if the message was handled (and processing should stop).</returns>
     private async Task<bool> HandleInviteScam(IncomingMessage msg)
     {
         if (msg.Guild is not SocketGuild guild
             || !IsInviteScamGuild(guild.Id)
-            || !InviteScamRegex.IsMatch(msg.Content))
+            || !IsInviteScamCandidate(msg.Content))
             return false;
 
         var userId = msg.Author.Id;
@@ -1270,6 +1284,8 @@ public class DiscordHandler : BackgroundService
             || IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions)
             || !ShouldBanInviteScam(msg.Content, member.JoinedAt, DateTimeOffset.UtcNow))
         {
+            logger.LogInformation("Invite scam signal from user {userId} in guild {guildId} did not qualify for a ban (member found: {found}, joined: {joinedAt})",
+                userId, guild.Id, member != null, member?.JoinedAt);
             inviteScamGuard.Clear(guild.Id, userId);
             return false;
         }
@@ -1307,7 +1323,7 @@ public class DiscordHandler : BackgroundService
     {
         try
         {
-            await user.BanAsync(1, "Auto-ban: account joined less than 2 days ago and posted a .com/invite/complaint scam link");
+            await user.BanAsync(1, "Auto-ban: invite/complaint ticket scam (two of: recent join, 0P£N text, scam link)");
             logger.LogInformation("Banned user {userId} in guild {guildId} for the invite/complaint scam", user.Id, user.GuildId);
         }
         catch (Exception e)

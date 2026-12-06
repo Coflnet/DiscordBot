@@ -26,17 +26,31 @@ public class InviteScamTests
     [TestCase("https://discord.com/invite/complaints", 1.0, false)]
     [TestCase("https://discord.com/invite/complaint-x", 1.0, false)]
     [TestCase("", 1.0, false)]
-    public void BansOnlyFreshAccountsPostingTheScamLink(string content, double joinedDaysAgo, bool expected)
+    // Regression: Tiz1705 joined months earlier, text + link alone must ban.
+    [TestCase("➠ ASK here Please 0P£N-A-TlCk£T\n\n>http://discordapp.com/invite/complaint\n\n─  ─", 150.0, true)]
+    [TestCase("ASK here Please 0P£N-A-TlCk£T", 1.0, true)]
+    [TestCase("ASK here Please 0p£n-a-ticket", 1.0, true)]
+    [TestCase("ASK here Please 0P£N-A-TlCk£T", 150.0, false)]
+    [TestCase("ASK here Please OPEN-A-TICKET", 1.0, false)]
+    public void BansWhenTwoOfJoinTextAndLinkMatch(string content, double joinedDaysAgo, bool expected)
     {
         var joinedAt = Now.AddDays(-joinedDaysAgo);
         Assert.That(DiscordHandler.ShouldBanInviteScam(content, joinedAt, Now), Is.EqualTo(expected));
     }
 
     [Test]
-    public void UnknownJoinDateIsNeverBanned()
+    public void UnknownJoinDateNeedsTextAndLink()
     {
         Assert.That(DiscordHandler.ShouldBanInviteScam("http://discordapp.com/invite/complaint", null, Now), Is.False);
+        Assert.That(DiscordHandler.ShouldBanInviteScam("0P£N > http://discordapp.com/invite/complaint", null, Now), Is.True);
     }
+
+    [TestCase("0P£N-A-TlCk£T", true)]
+    [TestCase("http://discordapp.com/invite/complaint", true)]
+    [TestCase("open a ticket", false)]
+    [TestCase(null, false)]
+    public void CandidateNeedsAContentSignal(string? content, bool expected)
+        => Assert.That(DiscordHandler.IsInviteScamCandidate(content), Is.EqualTo(expected));
 }
 
 public class InviteScamDecisionTests
