@@ -22,7 +22,7 @@
   {
     "question": ["mod", "virus"],
     "blacklist": ["doesnt", "which", "if", "isnt"],
-    "answer": ":point_right: The mod has no harmful intentions. You can check the code yourself on github: https://github.com/Coflnet/SkyblockMod"
+    "answer": ":point_right: The mod has no harmful intentions. You can check the code yourself on github: https://github.com/Coflnet/SkyblockModFabric"
   },
   {
     "question": ["doesnt", "make", "money"],
@@ -42,7 +42,7 @@
   {
     "question": ["mod", "bannable"],
     "blacklist": ["doesnt", "which", "if", "isnt"],
-    "answer": ":point_right: The mod has no harmful intentions. You can check the code yourself on github: https://github.com/Coflnet/SkyblockMod"
+    "answer": ":point_right: The mod has no harmful intentions. You can check the code yourself on github: https://github.com/Coflnet/SkyblockModFabric"
   },
   {
     "question": ["what", "ferrum"],
