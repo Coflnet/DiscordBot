@@ -329,6 +329,7 @@ public class Commands : InteractionModuleBase
 
     [SlashCommand("delete-bot-messages", "Delete messages from a bot/app in the current channel", true)]
     [DefaultMemberPermissions(GuildPermission.Administrator)]
+    [RequireUserPermission(GuildPermission.Administrator)]
     [CommandContextType(InteractionContextType.Guild)]
     public async Task DeleteBotMessages([Summary("bot", "The bot/app user to delete messages from")] IUser bot, [Summary("limit", "Number of messages to check (max 100)")] int limit = 100)
     {
@@ -511,6 +512,17 @@ public class Commands : InteractionModuleBase
         return profile?.SocialMedia?.Links.Where(l => l.Key.ToLower() == "discord").FirstOrDefault().Value != Context.Interaction.User.Username;
     }
 
+    /// <summary>Roles in the Coflnet guild that may mute chat users (the same moderator roles /transactions accepts).</summary>
+    internal static readonly ulong[] ChatModeratorRoleIds = { 869942341442600990, 842102236024930304 };
+
+    /// <summary>
+    /// Role names are not unique across guilds, so only role ids inside the Coflnet guild grant chat moderation.
+    /// </summary>
+    internal static bool IsChatModerator(ulong? guildId, IEnumerable<ulong>? roleIds)
+        => guildId == IssueEvidenceService.CoflnetGuildId
+            && roleIds != null
+            && roleIds.Any(ChatModeratorRoleIds.Contains);
+
     [MessageCommand("Mute for rule 1")]
     [CommandContextType(InteractionContextType.Guild)]
     [RequireUserPermission(ChannelPermission.ManageRoles)]
@@ -522,14 +534,19 @@ public class Commands : InteractionModuleBase
     private async Task ExecuteMute(IMessage message, int ruleId)
     {
         await DeferAsync();
-        var userRoles = (Context.User as SocketGuildUser).Roles;
-        if (!userRoles.Any(r => r.Name.ToLower() == "mod"))
+        var guildUser = Context.User as SocketGuildUser;
+        if (!IsChatModerator(Context.Interaction.GuildId, guildUser?.Roles.Select(r => r.Id)))
         {
-            Console.WriteLine(string.Join(", ", userRoles.Select(r => r.Name)));
+            logger.LogWarning("User {userId} in guild {guildId} tried to mute for rule {ruleId} without a moderator role",
+                Context.User.Id, Context.Interaction.GuildId, ruleId);
             await FollowupAsync("You need to be a moderator to use this command", ephemeral: true);
             return;
         }
-        var user = message.Author as SocketWebhookUser;
+        if (message.Author is not SocketWebhookUser user)
+        {
+            await FollowupAsync("Only chat messages relayed from Minecraft can be muted", ephemeral: true);
+            return;
+        }
         var displayName = user.Username;
         var apiResult = await searchApi.ApiSearchPlayerPlayerNameGetAsync(displayName);
         var uuid = apiResult.First().Uuid;
@@ -546,7 +563,8 @@ public class Commands : InteractionModuleBase
     }
 
     [MessageCommand("Mute for rule 2")]
-    [Discord.Commands.RequireUserPermission(ChannelPermission.ManageRoles)]
+    [CommandContextType(InteractionContextType.Guild)]
+    [RequireUserPermission(ChannelPermission.ManageRoles)]
     public async Task MuteForRule2(IMessage message)
     {
         await ExecuteMute(message, 2);

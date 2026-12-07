@@ -36,4 +36,23 @@ public class CommandsTests
         Assert.That(description.Split('\n')[0],
             Is.EqualTo("Balance: **3,600** CoflCoins (available: **1,800**)"));
     }
+
+    [Test]
+    public void ChatModeratorNeedsModeratorRoleIdInCoflnetGuild()
+    {
+        const ulong coflnet = IssueEvidenceService.CoflnetGuildId;
+        const ulong otherGuild = 1234567890123456789;
+        var moderatorRole = global::Commands.ChatModeratorRoleIds[0];
+        const ulong otherRole = 1111111111111111111;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(global::Commands.IsChatModerator(coflnet, new[] { otherRole, moderatorRole }), Is.True);
+            Assert.That(global::Commands.IsChatModerator(coflnet, new[] { otherRole }), Is.False);
+            Assert.That(global::Commands.IsChatModerator(coflnet, Array.Empty<ulong>()), Is.False);
+            Assert.That(global::Commands.IsChatModerator(coflnet, null), Is.False);
+            Assert.That(global::Commands.IsChatModerator(otherGuild, new[] { moderatorRole }), Is.False);
+            Assert.That(global::Commands.IsChatModerator(null, new[] { moderatorRole }), Is.False);
+        });
+    }
 }
