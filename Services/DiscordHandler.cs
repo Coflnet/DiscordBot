@@ -61,32 +61,82 @@ public class DiscordHandler : BackgroundService
     internal static bool IsNitroScamLink(string content) => NitroRegex.IsMatch(content);
 
     // Scam replies like "ASK here Please 0P£N-A-TlCk£T > http://discordapp.com/invite/complaint"
+    // or "consult the team directly☞ https://discord.gg/complaint"
     private static readonly Regex InviteScamRegex = new(
-        @"\.com/invite/complaint(?![\w-])",
+        @"(?:\.com/invite|(?<![\w.-])discord\.gg)/complaint(?![\w-])",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private const string InviteScamText = "0P£N";
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    // Known URL shorteners: a "complaint" path there is a scam link, on forums or reddit it is a normal thread.
+    private static readonly string[] UrlShortenerHosts =
+        ["rebrand.ly", "bit.ly", "tinyurl.com", "cutt.ly", "t.ly", "is.gd", "shorturl.at", "tiny.cc", "rb.gy"];
+
+    private static readonly Regex ShortenerComplaintRegex = new(
+        @"(?<![\w.-])(?:www\.)?(?:" + string.Join('|', UrlShortenerHosts.Select(Regex.Escape))
+            + @")/(?:[^\s/]*/)*[^\s/]*complaint",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    // Look-alike dots (U+FF61, U+FF0E, U+3002) used to evade link filters.
+    private static readonly char[] LookAlikeDots = ['\uFF61', '\uFF0E', '\u3002'];
+
+    // A look-alike dot in a URL: inside an http(s):// or www token, or with the TLD directly followed by "/".
+    // Plain chat like "hi。im new" or "sold for 5m。nice" must not match.
+    private static readonly Regex ObfuscatedLinkRegex = new(
+        @"(?:https?://|www)\S*[A-Za-z0-9-][\uFF61\uFF0E\u3002][A-Za-z]{2,10}(?![A-Za-z])"
+            + @"|[A-Za-z0-9-][\uFF61\uFF0E\u3002][A-Za-z]{2,10}/",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    // Strong scam text and weak phrases, matched case-insensitively. Extend here.
+    private static readonly string[] StrongScamTexts = ["0P£N"];
+    private static readonly string[] WeakScamPhrases = ["walk you through this", "consult the team directly"];
 
     private static readonly TimeSpan InviteScamMaxMemberAge = TimeSpan.FromDays(2);
 
+    internal static string NormalizeLookAlikeDots(string content)
+        => string.Join('.', content.Split(LookAlikeDots));
+
     internal static bool HasInviteScamLink(string? content)
-        => !string.IsNullOrEmpty(content) && InviteScamRegex.IsMatch(content);
+    {
+        if (string.IsNullOrEmpty(content))
+            return false;
+        var normalized = NormalizeLookAlikeDots(content);
+        return InviteScamRegex.IsMatch(normalized) || ShortenerComplaintRegex.IsMatch(normalized);
+    }
+
+    internal static bool HasObfuscatedLink(string? content)
+        => !string.IsNullOrEmpty(content) && ObfuscatedLinkRegex.IsMatch(content);
+
+    private static bool ContainsAny(string? content, string[] phrases)
+        => !string.IsNullOrEmpty(content)
+        && phrases.Any(p => content.Contains(p, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool HasStrongScamText(string? content) => ContainsAny(content, StrongScamTexts);
 
     internal static bool HasInviteScamText(string? content)
-        => !string.IsNullOrEmpty(content) && content.Contains(InviteScamText, StringComparison.OrdinalIgnoreCase);
+        => HasStrongScamText(content) || ContainsAny(content, WeakScamPhrases);
 
     internal static bool IsInviteScamCandidate(string? content)
-        => HasInviteScamLink(content) || HasInviteScamText(content);
+        => HasInviteScamLink(content) || HasInviteScamText(content) || HasObfuscatedLink(content);
 
     /// <summary>
-    /// Bans when at least two of: recent join, the "0P£N" ticket text, the invite/complaint link.
+    /// Bans when at least two signals match: recent join, scam text, scam link, obfuscated link.
+    /// A recent join only counts next to a strong signal (0P£N text, scam link, obfuscated link),
+    /// the weak "walk you through this" phrase counts on its own.
     /// </summary>
     internal static bool ShouldBanInviteScam(string? content, DateTimeOffset? joinedAt, DateTimeOffset now)
     {
         var recentJoin = joinedAt != null && now - joinedAt.Value < InviteScamMaxMemberAge;
-        bool[] signals = [recentJoin, HasInviteScamText(content), HasInviteScamLink(content)];
-        return signals.Count(s => s) >= 2;
+        bool[] strong = [HasStrongScamText(content), HasInviteScamLink(content), HasObfuscatedLink(content)];
+        var strongCount = strong.Count(s => s);
+        var weak = !HasStrongScamText(content) && HasInviteScamText(content);
+        var joinSignal = recentJoin && strongCount > 0;
+        return strongCount + (weak ? 1 : 0) + (joinSignal ? 1 : 0) >= 2;
     }
+
+    /// <summary>Edits that keep the content (embed unfurls, pins) need no new moderation pass.</summary>
+    internal static bool IsContentEdit(string? contentBefore, string contentAfter)
+        => contentBefore == null || contentBefore != contentAfter;
 
     // One-word spam tracking per user (ported from Node.js bot)
     private readonly ConcurrentDictionary<ulong, DateTime> _oneWordMessageTimes = new();
@@ -736,7 +786,24 @@ public class DiscordHandler : BackgroundService
     private Task OnMessageUpdated(Cacheable<IMessage, ulong> before, SocketMessage after, ISocketMessageChannel channel)
     {
         RetainForModeration(after, isUpdate: true);
-        return Task.CompletedTask;
+        if (!IsContentEdit(before.HasValue ? before.Value.Content : null, after.Content))
+            return Task.CompletedTask;
+        return ModerateEditedMessage(after);
+    }
+
+    // Scammers edit their message after posting (e.g. to add a ping), so edits get the invite scam check too.
+    private async Task ModerateEditedMessage(SocketMessage after)
+    {
+        try
+        {
+            if (after.Author.IsBot || after.Author.IsWebhook) return;
+            var guild = (after.Channel as SocketGuildChannel)?.Guild;
+            await HandleInviteScam(new IncomingMessage(after, after.Author, after.Channel, guild));
+        }
+        catch (System.Exception e)
+        {
+            logger.LogError(e, "Error moderating edited message {messageId}", after.Id);
+        }
     }
 
     private RetainedMessage? BuildRetainedMessage(SocketMessage msg, bool isUpdate)
@@ -1280,17 +1347,29 @@ public class DiscordHandler : BackgroundService
             return true;
 
         var member = await TryGetFreshMember(guild.Id, userId);
+        var isProtected = member != null
+            && IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions);
         if (member == null
-            || IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions)
+            || isProtected
             || !ShouldBanInviteScam(msg.Content, member.JoinedAt, DateTimeOffset.UtcNow))
         {
             logger.LogInformation("Invite scam signal from user {userId} in guild {guildId} did not qualify for a ban (member found: {found}, joined: {joinedAt})",
                 userId, guild.Id, member != null, member?.JoinedAt);
             inviteScamGuard.Clear(guild.Id, userId);
-            return false;
+            return await DeleteObfuscatedLinkMessage(msg, member, isProtected);
         }
 
         await BanInviteScammer(msg, member);
+        return true;
+    }
+
+    // Nobody types look-alike dots in a URL by accident: remove the message even when it is not ban-worthy.
+    private async Task<bool> DeleteObfuscatedLinkMessage(IncomingMessage msg, IGuildUser? member, bool isProtected)
+    {
+        if (member == null || isProtected || !HasObfuscatedLink(msg.Content))
+            return false;
+        logger.LogInformation("Deleting message {messageId} of user {userId} with an obfuscated link", msg.Id, member.Id);
+        await TryDeleteMessage(msg.Channel.Id, msg.Id);
         return true;
     }
 
@@ -1323,7 +1402,7 @@ public class DiscordHandler : BackgroundService
     {
         try
         {
-            await user.BanAsync(1, "Auto-ban: invite/complaint ticket scam (two of: recent join, 0P£N text, scam link)");
+            await user.BanAsync(1, "Auto-ban: invite/complaint ticket scam (two of: recent join, scam text, scam link, obfuscated link)");
             logger.LogInformation("Banned user {userId} in guild {guildId} for the invite/complaint scam", user.Id, user.GuildId);
         }
         catch (Exception e)

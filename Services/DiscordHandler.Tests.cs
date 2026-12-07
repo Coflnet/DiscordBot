@@ -53,6 +53,116 @@ public class InviteScamTests
         => Assert.That(DiscordHandler.IsInviteScamCandidate(content), Is.EqualTo(expected));
 }
 
+public class InviteScamLookAlikeTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Old = new(2023, 5, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private const string Fixture = "**The Crew Would walk you through this**\n\n**<https://rebrand\uFF61ly/mycomplaint>** <@1202927248534147126>";
+
+    [Test]
+    public void OldAccountWithObfuscatedComplaintLinkIsBanned()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam(Fixture, Old, Now), Is.True);
+
+    [Test]
+    public void FixtureIsACandidate() => Assert.That(DiscordHandler.IsInviteScamCandidate(Fixture), Is.True);
+
+    [TestCase("https://rebrand\uFF61ly/x", true)]
+    [TestCase("https://rebrand\uFF0Ely/x", true)]
+    [TestCase("https://rebrand\u3002ly/x", true)]
+    [TestCase("\u3053\u308C\u306F\u3067\u3059\u3002\u6B21", false)]
+    [TestCase("https://example.com/page", false)]
+    [TestCase("hi\u3002im new", false)]
+    [TestCase("ok\uFF0Ethanks", false)]
+    [TestCase("sold for 5m\u3002nice", false)]
+    [TestCase("price 100k\u3002ok", false)]
+    [TestCase("www\uFF61site\uFF61com", true)]
+    [TestCase("rebrand\uFF61ly/x", true)]
+    [TestCase("", false)]
+    [TestCase(null, false)]
+    public void ObfuscatedLinkSignal(string? content, bool expected)
+        => Assert.That(DiscordHandler.HasObfuscatedLink(content), Is.EqualTo(expected));
+
+    [TestCase("https://rebrand.ly/mycomplaint", true)]
+    [TestCase("https://rebrand\uFF61ly/mycomplaint", true)]
+    [TestCase("bit.ly/complaint-desk", true)]
+    [TestCase("https://discord.com/invite/complaint", true)]
+    [TestCase("my complaint is that flips are slow", false)]
+    [TestCase("https://tinyurl.com/a/my-complaint", true)]
+    [TestCase("https://www.reddit.com/r/skyblock/comments/1/complaint_about_bazaar_tax", false)]
+    [TestCase("https://hypixel.net/threads/complaint-about-coflnet.123", false)]
+    [TestCase("https://example.com/?q=complaint", false)]
+    [TestCase("https://example.com/complaints-are-welcome", false)]
+    [TestCase("https://www.discord.com/invite/complaints", false)]
+    [TestCase("https://example.com", false)]
+    [TestCase("https://discord.com/invite/complaints", false)]
+    [TestCase("https://discord.gg/complaint", true)]
+    [TestCase("discord\uFF61gg/complaint", true)]
+    [TestCase("https://discord.gg/complaints", false)]
+    [TestCase("https://notdiscord.gg/complaint", false)]
+    public void ScamLinkSignal(string content, bool expected)
+        => Assert.That(DiscordHandler.HasInviteScamLink(content), Is.EqualTo(expected));
+
+    [TestCase("The Crew Would WALK YOU THROUGH THIS", true)]
+    [TestCase("0P\u00A3N", true)]
+    [TestCase("I can help you", false)]
+    public void ScamTextSignal(string content, bool expected)
+        => Assert.That(DiscordHandler.HasInviteScamText(content), Is.EqualTo(expected));
+
+    [Test]
+    public void RecentJoinAloneWithWeakPhraseDoesNotBan()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam("I can walk you through this", Now.AddHours(-1), Now), Is.False);
+
+    [Test]
+    public void RecentJoinWithStrongSignalBans()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam("0P\u00A3N", Now.AddHours(-1), Now), Is.True);
+
+    [Test]
+    public void WeakPhraseWithScamLinkBansOldAccount()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam("walk you through this https://bit.ly/complaint", Old, Now), Is.True);
+
+    // Regression: "consult the team directly☞ https://discord.gg/complaint" from an old (compromised) account.
+    [Test]
+    public void DiscordGgComplaintScamBansOldAccount()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam(
+            "\U0001F4AC For clarification or guidance, consult the team directly\u261E\nhttps://discord.gg/complaint\n\n\u2500 \u25C6 \u2500",
+            Old, Now), Is.True);
+
+    [Test]
+    public void SingleObfuscatedShortenerComplaintLinkBansOldAccount()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam("https://rebrand\uFF61ly/mycomplaint", Old, Now), Is.True);
+
+    [Test]
+    public void NormalizeReplacesAllLookAlikeDots()
+    {
+        Assert.That(DiscordHandler.NormalizeLookAlikeDots("a\uFF61b\uFF0Ec\u3002d"), Is.EqualTo("a.b.c.d"));
+        Assert.That(DiscordHandler.NormalizeLookAlikeDots("a.b"), Is.EqualTo("a.b"));
+    }
+
+    [TestCase(null, "x", true)]
+    [TestCase("x", "x", false)]
+    [TestCase("x", "x y", true)]
+    public void OnlyContentChangesAreModeratedOnEdit(string? before, string after, bool expected)
+        => Assert.That(DiscordHandler.IsContentEdit(before, after), Is.EqualTo(expected));
+
+    [Test]
+    public void SingleSignalsDoNotBanOldAccounts()
+    {
+        Assert.That(DiscordHandler.ShouldBanInviteScam("I can walk you through this", Old, Now), Is.False);
+        Assert.That(DiscordHandler.ShouldBanInviteScam("my complaint is that flips are slow", Old, Now), Is.False);
+        Assert.That(DiscordHandler.ShouldBanInviteScam("see https://example.com", Old, Now), Is.False);
+        Assert.That(DiscordHandler.ShouldBanInviteScam("\u3053\u308C\u306F\u3067\u3059\u3002\u6B21", Old, Now), Is.False);
+    }
+
+    [Test]
+    public void ObfuscatedLinkAloneIsNotABanButIsACandidate()
+    {
+        const string content = "https://rebrand\uFF61ly/x";
+        Assert.That(DiscordHandler.ShouldBanInviteScam(content, Old, Now), Is.False);
+        Assert.That(DiscordHandler.IsInviteScamCandidate(content), Is.True);
+    }
+}
+
 public class InviteScamDecisionTests
 {
     private const ulong Owner = 1, User = 2, ExemptRole = 669258959495888907;
