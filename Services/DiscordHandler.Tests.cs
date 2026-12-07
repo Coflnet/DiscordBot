@@ -163,6 +163,80 @@ public class InviteScamLookAlikeTests
     }
 }
 
+public class InviteScamSplitLinkTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 7, 16, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Old = new(2023, 5, 1, 0, 0, 0, TimeSpan.Zero);
+
+    // Regression: monkey_d_luffy2735, message 1579514455346249861 (after a ping of the victim).
+    private const string Fixture = "**I Think You Should Talk To The Tech Team Below.**      \n> **><ht\n> tp\n> \n> ://di\n> sco\n> rdapp。\n> com\\invite\\PgHaDtW2ma>>**\n\n─ \U0001F539 ─";
+
+    [Test]
+    public void SplitQuotedInviteBansOldAccount()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam(Fixture, Old, Now), Is.True);
+
+    [Test]
+    public void SplitLinkWithoutScamTextStillBans()
+    {
+        const string content = "> ht\n> tp://di\n> scordapp。\n> com\\invite\\PgHaDtW2ma";
+        Assert.That(DiscordHandler.ShouldBanInviteScam(content, Old, Now), Is.True);
+    }
+
+    [Test]
+    public void CollapseJoinsTheLink()
+        => Assert.That(DiscordHandler.CollapseSplitLink(Fixture), Does.Contain("http://discordapp.com/invite/PgHaDtW2ma"));
+
+    // Scheme or domain split over lines, also with other markdown, invisible chars, fullwidth letters or a decoy invite.
+    [TestCase("disc\nord.gg/abc")]
+    [TestCase("> __ht__\n> __tp://di__\n> __scordapp\u3002__\n> __com\\invite\\X__")]
+    [TestCase("# ht\n# tp://di\n# scord\u3002gg\\X")]
+    [TestCase("-# ht\n-# tp://di\n-# scord.gg/X")]
+    [TestCase("- ht\n- tp://di\n- scord.gg/X")]
+    [TestCase("> ht\n> tp://di\u200B\n> scordapp\u3002\n> com\\invite\\X")]
+    [TestCase("> ht\n> tp://di\u00AD\n> scord\u3002gg/X")]
+    [TestCase("> ht\n> tp://di\n> scord\uFF0E\uFF47\uFF47\uFF0FX")]
+    [TestCase("> ht\n> tp://di\n> scord\u2024gg\\X")]
+    [TestCase("> ht\n> tp://di\n> scord\u3002gg\\X\nofficial: discord.gg/hypixel")]
+    public void SplitInvitesBanOldAccounts(string content)
+    {
+        Assert.That(DiscordHandler.HasSplitInviteLink(content), Is.True);
+        Assert.That(DiscordHandler.ShouldBanInviteScam(content, Old, Now), Is.True);
+    }
+
+    // Found in review: these banned old members in the first version of the split-link check.
+    [TestCase("invite links look like discord.gg/<code>")]
+    [TestCase("use https://discord.com/invite/<your-invite> in the config")]
+    [TestCase("join discord.gg/**coflnet** for help")]
+    [TestCase("the invite is discord.gg/`coflnet`")]
+    [TestCase("discord.gg/||coflnet||")]
+    [TestCase("someone dmed me discord\u3002gg/abc123 is that legit?")]
+    [TestCase("join discord.gg\\coflnet")]
+    [TestCase("I tried discord.gg/\nit says invalid invite")]
+    [TestCase("https://discord.com/invite/\nabc123")]
+    [TestCase("join https://discord.gg/coflnet")]
+    [TestCase("join https://discord.gg/coflnet\nand say hi")]
+    [TestCase("talk to the tech team on\nhttps://discord.gg/coflnet")]
+    [TestCase("my discord\ndiscord.gg/abc")]
+    [TestCase("discord\nis cool")]
+    public void OrdinaryInviteMessagesDoNotBanOldAccounts(string content)
+    {
+        Assert.That(DiscordHandler.HasSplitInviteLink(content), Is.False);
+        Assert.That(DiscordHandler.ShouldBanInviteScam(content, Old, Now), Is.False);
+    }
+
+    [TestCase("")]
+    [TestCase(null)]
+    public void EmptyContentHasNoSplitInvite(string? content)
+        => Assert.That(DiscordHandler.HasSplitInviteLink(content), Is.False);
+
+    [Test]
+    public void TechTeamPhraseIsWeak()
+    {
+        Assert.That(DiscordHandler.HasInviteScamText("Talk To The Tech Team"), Is.True);
+        Assert.That(DiscordHandler.ShouldBanInviteScam("talk to the tech team", Now.AddHours(-1), Now), Is.False);
+    }
+}
+
 public class InviteScamDecisionTests
 {
     private const ulong Owner = 1, User = 2, ExemptRole = 669258959495888907;

@@ -87,9 +87,21 @@ public class DiscordHandler : BackgroundService
             + @"|[A-Za-z0-9-][\uFF61\uFF0E\u3002][A-Za-z]{2,10}/",
         RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
 
+    // A discord invite with optional scheme; "host" ends where the invite path starts.
+    // No lookbehind: joining split lines can glue a word onto the domain.
+    private static readonly Regex DiscordInviteRegex = new(
+        @"(?<host>(?:https?://)?discord(?:app)?\.com)/invite/[\w-]+|(?<host>(?:https?://)?discord\.gg)/[\w-]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    // Quote, list, header and markdown characters scammers put around each fragment of a split link.
+    private static readonly char[] LineEdgeNoise = [' ', '\t', '\r', '>', '*', '_', '~', '|', '`', '<', '#', '-'];
+
+    private static readonly Regex InvisibleCharRegex = new(@"[\u00AD\u200B-\u200D\u2060\uFEFF]", RegexOptions.Compiled);
+
     // Strong scam text and weak phrases, matched case-insensitively. Extend here.
     private static readonly string[] StrongScamTexts = ["0P£N"];
-    private static readonly string[] WeakScamPhrases = ["walk you through this", "consult the team directly"];
+    private static readonly string[] WeakScamPhrases =
+        ["walk you through this", "consult the team directly", "talk to the tech team"];
 
     private static readonly TimeSpan InviteScamMaxMemberAge = TimeSpan.FromDays(2);
 
@@ -101,11 +113,62 @@ public class DiscordHandler : BackgroundService
         if (string.IsNullOrEmpty(content))
             return false;
         var normalized = NormalizeLookAlikeDots(content);
-        return InviteScamRegex.IsMatch(normalized) || ShortenerComplaintRegex.IsMatch(normalized);
+        return InviteScamRegex.IsMatch(normalized) || ShortenerComplaintRegex.IsMatch(normalized)
+            || HasSplitInviteLink(content);
     }
 
     internal static bool HasObfuscatedLink(string? content)
-        => !string.IsNullOrEmpty(content) && ObfuscatedLinkRegex.IsMatch(content);
+        => !string.IsNullOrEmpty(content)
+        && (ObfuscatedLinkRegex.IsMatch(content) || HasSplitInviteLink(content));
+
+    /// <summary>
+    /// Joins a link split over quoted lines, e.g. "> ht\n> tp://di\n> scordapp。\n> com\invite\x"
+    /// becomes "http://discordapp.com/invite/x".
+    /// </summary>
+    internal static string CollapseSplitLink(string content) => string.Concat(CleanLines(content));
+
+    private static string[] CleanLines(string content) => content.Split('\n').Select(CleanLine).ToArray();
+
+    // Fullwidth letters, slashes and dots fold to ASCII (NFKC); only the line edges are trimmed,
+    // so markdown inside a line ("discord.gg/**coflnet**") stays and cannot complete an invite.
+    private static string CleanLine(string line)
+    {
+        var visible = InvisibleCharRegex.Replace(line, "").Normalize(NormalizationForm.FormKC);
+        return NormalizeLookAlikeDots(visible).Replace('\\', '/').Trim(LineEdgeNoise);
+    }
+
+    /// <summary>
+    /// A discord invite whose scheme or domain is split over several lines. Nobody splits a legitimate
+    /// invite that way, so it counts as scam link and obfuscated link and bans on its own.
+    /// A line break after "discord.gg/" is not enough: people end lines there when asking about a link.
+    /// </summary>
+    internal static bool HasSplitInviteLink(string? content)
+    {
+        if (string.IsNullOrEmpty(content) || !content.Contains('\n'))
+            return false;
+        var lines = CleanLines(content);
+        var lineEnds = LineEnds(lines);
+        return DiscordInviteRegex.Matches(string.Concat(lines)).Any(m => SplitsHost(m, lineEnds));
+    }
+
+    private static List<int> LineEnds(string[] lines)
+    {
+        var ends = new List<int>(lines.Length);
+        var offset = 0;
+        foreach (var line in lines)
+        {
+            offset += line.Length;
+            ends.Add(offset);
+        }
+        return ends;
+    }
+
+    private static bool SplitsHost(Match match, List<int> lineEnds)
+    {
+        var host = match.Groups["host"];
+        var hostEnd = host.Index + host.Length;
+        return lineEnds.Any(end => end > match.Index && end <= hostEnd);
+    }
 
     private static bool ContainsAny(string? content, string[] phrases)
         => !string.IsNullOrEmpty(content)
@@ -123,6 +186,7 @@ public class DiscordHandler : BackgroundService
     /// Bans when at least two signals match: recent join, scam text, scam link, obfuscated link.
     /// A recent join only counts next to a strong signal (0P£N text, scam link, obfuscated link),
     /// the weak "walk you through this" phrase counts on its own.
+    /// A discord invite split over lines is both a scam link and an obfuscated link, so it bans on its own.
     /// </summary>
     internal static bool ShouldBanInviteScam(string? content, DateTimeOffset? joinedAt, DateTimeOffset now)
     {
