@@ -388,3 +388,20 @@ public class TrustedLinkVariantTests
         Assert.That(DiscordHandler.ExtractLinks("no link"), Is.Empty);
     }
 }
+
+public class BanNoticeTests
+{
+    [Test]
+    public void NoticeTellsBannedUsersToContactEkwav()
+    {
+        Assert.That(DiscordHandler.BanNoticeText, Does.Contain("ekwav"));
+        Assert.That(DiscordHandler.BanNoticeText, Does.Contain("unban"));
+    }
+
+    [Test]
+    public void NoticeDoesNotRevealTheTriggeringRule()
+    {
+        Assert.That(DiscordHandler.BanNoticeText, Does.Not.Contain("delete").IgnoreCase);
+        Assert.That(DiscordHandler.BanNoticeText, Does.Not.Contain("invite").IgnoreCase);
+    }
+}

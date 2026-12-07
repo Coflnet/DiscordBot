@@ -1554,8 +1554,34 @@ public class DiscordHandler : BackgroundService
         var guild = client!.GetGuild(post.GuildId);
         if (member == null || IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions))
             return;
+        await TryNotifyBeforeBan(member);
         await member.BanAsync(1, "Auto-ban: posted and deleted 3+ links within an hour (scam pattern)");
         logger.LogInformation("Banned user {userId} in guild {guildId} for repeatedly deleting their own link messages", post.AuthorId, post.GuildId);
+    }
+
+    // Generic on purpose: naming the rule that triggered would help scammers avoid it.
+    internal const string BanNoticeText =
+        "You have been banned from the Coflnet Discord server because your account posted scam messages. "
+        + "If your account was compromised, secure it first: change your password, enable two-factor authentication "
+        + "and remove unknown authorized apps and devices. Then send a DM (or friend request) to ekwav on Discord "
+        + "to ask for an unban.";
+
+    private static readonly TimeSpan BanNoticeTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// DMs the unban instructions. Must run before the ban: afterwards the bot usually shares no server
+    /// with the user and Discord rejects the DM. A failed DM never blocks the ban.
+    /// </summary>
+    private async Task TryNotifyBeforeBan(IUser user)
+    {
+        try
+        {
+            await user.SendMessageAsync(BanNoticeText).WaitAsync(BanNoticeTimeout);
+        }
+        catch (Exception e)
+        {
+            logger.LogInformation("Could not DM the ban notice to user {userId}: {error}", user.Id, e.Message);
+        }
     }
 
     private readonly InviteScamGuard inviteScamGuard = new();
@@ -1633,6 +1659,7 @@ public class DiscordHandler : BackgroundService
     {
         try
         {
+            await TryNotifyBeforeBan(user);
             await user.BanAsync(1, "Auto-ban: invite/complaint ticket scam (two of: recent join, scam text, scam link, obfuscated link)");
             logger.LogInformation("Banned user {userId} in guild {guildId} for the invite/complaint scam", user.Id, user.GuildId);
         }
