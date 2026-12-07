@@ -7,13 +7,16 @@ using Discord.WebSocket;
 /// </summary>
 public sealed class IncomingMessage
 {
-    public IncomingMessage(SocketMessage source, IUser author, IMessageChannel channel, SocketGuild? guild)
+    public IncomingMessage(SocketMessage source, IUser author, IMessageChannel channel, SocketGuild? guild, Action<ulong>? onBotDelete = null)
     {
+        this.onBotDelete = onBotDelete;
         Source = source;
         Author = author;
         Channel = channel;
         Guild = guild;
     }
+
+    private readonly Action<ulong>? onBotDelete;
 
     public SocketMessage Source { get; }
     /// <summary>The author (an <see cref="IGuildUser"/> for guild messages).</summary>
@@ -31,7 +34,11 @@ public sealed class IncomingMessage
     /// <summary>Parent channel id for threads, the channel's own id otherwise.</summary>
     public ulong ContextChannelId => Source.Channel is SocketThreadChannel thread ? thread.ParentChannel.Id : Channel.Id;
 
-    public Task DeleteAsync(RequestOptions? options = null) => Channel.DeleteMessageAsync(Id, options);
+    public Task DeleteAsync(RequestOptions? options = null)
+    {
+        onBotDelete?.Invoke(Id);
+        return Channel.DeleteMessageAsync(Id, options);
+    }
 
     public Task<IUserMessage> ReplyAsync(string content, Embed? embed = null)
         => Channel.SendMessageAsync(content, false, embed, null, null, new MessageReference(Id));

@@ -335,3 +335,56 @@ public class MainIntentsTests
         Assert.That(DiscordHandler.MainIntents.HasFlag(Discord.GatewayIntents.GuildScheduledEvents), Is.False);
     }
 }
+
+public class UntrustedLinkTests
+{
+    [TestCase("check https://evil.example/x", true)]
+    [TestCase("<@123> http://evil.example", true)]
+    [TestCase("visit www.evil.example now", true)]
+    [TestCase("join discord.gg/abc", true)]
+    [TestCase("https://discord.com/invite/abc", true)]
+    [TestCase("discord.com/invite/abc", true)]
+    [TestCase("hxxp://discordapp。com/invite/x", true)]
+    [TestCase("> ht\n> tp://di\n> scordapp。\n> com\\invite\\x", true)]
+    [TestCase("https://sky.coflnet.com/item/STING", false)]
+    [TestCase("https://coflnet.com", false)]
+    [TestCase("https://hypixel.net/threads/1", false)]
+    [TestCase("https://discord.com/channels/1/2/3", false)]
+    [TestCase("https://sky.coflnet.com/x and https://evil.example", true)]
+    [TestCase("https://notcoflnet.com", true)]
+    [TestCase("https://coflnet.com.evil.example", true)]
+    [TestCase("just chatting", false)]
+    [TestCase("", false)]
+    [TestCase(null, false)]
+    public void DetectsUntrustedLinks(string? content, bool expected)
+        => Assert.That(DiscordHandler.HasUntrustedLink(content), Is.EqualTo(expected));
+}
+
+public class TrustedLinkVariantTests
+{
+    [TestCase("https://tenor.com/view/x-123", false)]
+    [TestCase("https://media.tenor.com/abc/x.gif", false)]
+    [TestCase("https://giphy.com/gifs/abc", false)]
+    [TestCase("https://media.giphy.com/media/abc/giphy.gif", false)]
+    [TestCase("https://media.discordapp.net/attachments/1/2/a.png", false)]
+    [TestCase("https://cdn.discordapp.com/attachments/1/2/a.png", false)]
+    [TestCase("https://discordapp.com/channels/1/2/3", false)]
+    [TestCase("https://ptb.discord.com/channels/1/2/3", false)]
+    [TestCase("https://canary.discord.com/channels/1/2/3", false)]
+    [TestCase("https://discord.com/channels/1/2/3", false)]
+    [TestCase("https://ptb.discord.com/invite/abc", true)]
+    [TestCase("https://discordapp.com/invite/abc", true)]
+    [TestCase("https://discord.gg/abc", true)]
+    [TestCase("https://nottenor.com/x", true)]
+    [TestCase("https://tenor.com.evil.example/x", true)]
+    public void TrustedHostsAndMessageLinks(string content, bool untrusted)
+        => Assert.That(DiscordHandler.HasUntrustedLink(content), Is.EqualTo(untrusted));
+
+    [Test]
+    public void ExtractLinksNormalizesUrlsAndInvites()
+    {
+        Assert.That(DiscordHandler.ExtractLinks("Go HTTPS://Evil.example/X, and discord.gg/AbC"),
+            Is.EquivalentTo(new[] { "https://evil.example/x", "discord.gg/abc" }));
+        Assert.That(DiscordHandler.ExtractLinks("no link"), Is.Empty);
+    }
+}

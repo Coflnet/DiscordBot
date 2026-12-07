@@ -271,6 +271,7 @@ public class DiscordHandler : BackgroundService
         client.Disconnected += OnDisconnected;
         client.MessageReceived += msg => OnMessageReceived(msg);
         client.MessageUpdated += OnMessageUpdated;
+        client.MessageDeleted += OnMessageDeleted;
         client.InteractionCreated += OnInteractionCreated;
         client.JoinedGuild += OnJoinedGuild;
         await client!.LoginAsync(TokenType.Bot, _config["BotToken"]);
@@ -850,6 +851,7 @@ public class DiscordHandler : BackgroundService
     private Task OnMessageUpdated(Cacheable<IMessage, ulong> before, SocketMessage after, ISocketMessageChannel channel)
     {
         RetainForModeration(after, isUpdate: true);
+        TrackLinkPost(after);
         if (!IsContentEdit(before.HasValue ? before.Value.Content : null, after.Content))
             return Task.CompletedTask;
         return ModerateEditedMessage(after);
@@ -862,7 +864,7 @@ public class DiscordHandler : BackgroundService
         {
             if (after.Author.IsBot || after.Author.IsWebhook) return;
             var guild = (after.Channel as SocketGuildChannel)?.Guild;
-            await HandleInviteScam(new IncomingMessage(after, after.Author, after.Channel, guild));
+            await HandleInviteScam(new IncomingMessage(after, after.Author, after.Channel, guild, ForgetBotDelete));
         }
         catch (System.Exception e)
         {
@@ -928,11 +930,12 @@ public class DiscordHandler : BackgroundService
     private async Task OnMessageReceived(SocketMessage msg)
     {
         RetainForModeration(msg);
+        TrackLinkPost(msg);
         try
         {
             if (msg.Author.IsBot || msg.Author.IsWebhook) return;
             var guild = (msg.Channel as SocketGuildChannel)?.Guild;
-            await OnMessage(new IncomingMessage(msg, msg.Author, msg.Channel, guild));
+            await OnMessage(new IncomingMessage(msg, msg.Author, msg.Channel, guild, ForgetBotDelete));
         }
         catch (System.Exception e)
         {
@@ -1382,6 +1385,7 @@ public class DiscordHandler : BackgroundService
     {
         try
         {
+            ForgetBotDelete(messageId);
             if (await client!.GetChannelAsync(channelId) is IMessageChannel channel)
                 await channel.DeleteMessageAsync(messageId);
         }
@@ -1389,6 +1393,169 @@ public class DiscordHandler : BackgroundService
         {
             logger.LogDebug(ex, "Failed to delete message {messageId} in channel {channelId}", messageId, channelId);
         }
+    }
+
+    private readonly SelfDeletedLinkTracker selfDeleteTracker = new();
+    private readonly ModeratorDeleteLedger moderatorDeletes = new();
+    private readonly ConcurrentDictionary<ulong, SemaphoreSlim> auditLocks = new();
+    // Audit log entries can lag far behind the gateway event, so decide late.
+    internal static readonly TimeSpan DecisionDelay = TimeSpan.FromMinutes(2);
+    private const int AuditLogPageSize = 100;
+
+    private static readonly Regex UrlRegex = new(@"(?:https?://|www\.)[^\s<>()""]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex BareInviteRegex = new(@"discord(?:app)?\.(?:gg|com/invite)/?([a-z0-9-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly string[] TrustedHosts =
+        ["coflnet.com", "hypixel.net", "tenor.com", "giphy.com", "media.discordapp.net", "cdn.discordapp.com"];
+    private static readonly string[] MessageLinkHosts = ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"];
+
+    /// <summary>True when the content has a link that is not only to trusted hosts or discord message links.</summary>
+    internal static bool HasUntrustedLink(string? content)
+    {
+        if (string.IsNullOrEmpty(content))
+            return false;
+        if (HasObfuscatedLink(content) || UrlRegex.Matches(content).Any(m => !IsTrustedUrl(m.Value)))
+            return true;
+        return BareInviteRegex.IsMatch(UrlRegex.Replace(content, " "));
+    }
+
+    /// <summary>Lowercase urls and invite targets of the content, to tell a typo fix from a repost of the same link.</summary>
+    internal static HashSet<string> ExtractLinks(string? content)
+    {
+        var links = new HashSet<string>();
+        if (string.IsNullOrEmpty(content))
+            return links;
+        foreach (Match m in UrlRegex.Matches(content))
+            links.Add(m.Value.TrimEnd('.', ',', ';', '!', '?').ToLowerInvariant());
+        foreach (Match m in BareInviteRegex.Matches(content))
+            links.Add("discord.gg/" + m.Groups[1].Value.ToLowerInvariant());
+        if (links.Count == 0 && HasObfuscatedLink(content))
+            links.Add(CollapseSplitLink(content).ToLowerInvariant());
+        return links;
+    }
+
+    private static bool IsTrustedUrl(string url)
+    {
+        var parsed = url.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + url : url;
+        if (!Uri.TryCreate(parsed, UriKind.Absolute, out var uri))
+            return false;
+        var host = uri.Host.ToLowerInvariant();
+        if (TrustedHosts.Any(t => host == t || host.EndsWith("." + t)))
+            return true;
+        return MessageLinkHosts.Contains(host) && uri.AbsolutePath.StartsWith("/channels/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void TrackLinkPost(SocketMessage msg)
+    {
+        if (msg.Author.IsBot || msg.Author.IsWebhook)
+            return;
+        if ((msg.Channel as SocketGuildChannel)?.Guild is not { } guild || !IsInviteScamGuild(guild.Id))
+            return;
+        if (!HasUntrustedLink(msg.Content))
+            return;
+        selfDeleteTracker.RecordLinkPost(guild.Id, msg.Channel.Id, msg.Id, msg.Author.Id, msg.Timestamp, ExtractLinks(msg.Content));
+    }
+
+    private void ForgetBotDelete(ulong messageId) => selfDeleteTracker.Forget(messageId, DateTimeOffset.UtcNow);
+
+    // Offloaded so the gateway thread is never blocked by the long audit log wait or REST calls.
+    private Task OnMessageDeleted(Cacheable<IMessage, ulong> message, Cacheable<IMessageChannel, ulong> channel)
+    {
+        var deletedAt = DateTimeOffset.UtcNow;
+        if (!selfDeleteTracker.TryTakePost(message.Id, deletedAt, out var post))
+            return Task.CompletedTask;
+        _ = Task.Run(() => HandleLinkPostDeleted(post, deletedAt));
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleLinkPostDeleted(TrackedPost post, DateTimeOffset deletedAt)
+    {
+        try
+        {
+            await Task.Delay(DecisionDelay);
+            var gate = auditLocks.GetOrAdd(post.GuildId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync();
+            try
+            {
+                await DecideSelfDelete(post, deletedAt);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Error handling deleted link message {messageId}", post.MessageId);
+        }
+    }
+
+    // Runs under the per-guild lock.
+    private async Task DecideSelfDelete(TrackedPost post, DateTimeOffset deletedAt)
+    {
+        if (!await ObserveAuditLog(post.GuildId))
+            return;
+        if (moderatorDeletes.WasModeratedSince(post.GuildId, post.AuthorId, deletedAt - SelfDeletedLinkTracker.DeleteWindow))
+        {
+            selfDeleteTracker.ClearUser(post.GuildId, post.AuthorId);
+            return;
+        }
+        if (selfDeleteTracker.IsTypoRepost(post, deletedAt))
+            return;
+        var count = selfDeleteTracker.RecordSelfDelete(post.GuildId, post.AuthorId, deletedAt);
+        logger.LogInformation("Counted self-deleted link message {messageId} of user {userId} in channel {channelId} ({count} in the last hour)",
+            post.MessageId, post.AuthorId, post.ChannelId, count);
+        if (count >= SelfDeletedLinkTracker.BanThreshold)
+            await BanIfStillSelfDeleting(post);
+    }
+
+    private async Task BanIfStillSelfDeleting(TrackedPost post)
+    {
+        if (!await ObserveAuditLog(post.GuildId))
+            return;
+        var first = selfDeleteTracker.FirstSelfDeleteAt(post.GuildId, post.AuthorId) ?? DateTimeOffset.UtcNow;
+        if (!moderatorDeletes.WasModeratedSince(post.GuildId, post.AuthorId, first - SelfDeletedLinkTracker.DeleteWindow))
+            await BanSelfDeletingScammer(post);
+        selfDeleteTracker.ClearUser(post.GuildId, post.AuthorId);
+    }
+
+    /// <returns>false when the audit log could not be read, the caller must then not count or ban.</returns>
+    private async Task<bool> ObserveAuditLog(ulong guildId)
+    {
+        var entries = await FetchDeleteAuditEntries(guildId);
+        if (entries == null)
+            return false;
+        moderatorDeletes.Observe(guildId, entries, DateTimeOffset.UtcNow);
+        return true;
+    }
+
+    private async Task<List<DeleteAuditEntry>?> FetchDeleteAuditEntries(ulong guildId)
+    {
+        try
+        {
+            var guild = client!.GetGuild(guildId);
+            var logs = await guild.GetAuditLogsAsync(AuditLogPageSize, actionType: ActionType.MessageDeleted).FlattenAsync();
+            return logs.Select(ToDeleteAuditEntry).OfType<DeleteAuditEntry>().ToList();
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not read the audit log of guild {guildId}, not counting the delete (View Audit Log permission missing?)", guildId);
+            return null;
+        }
+    }
+
+    private static DeleteAuditEntry? ToDeleteAuditEntry(IAuditLogEntry entry)
+        => entry.Data is Discord.Rest.MessageDeleteAuditLogData data
+            ? DeleteAuditEntry.Create(entry.Id, data.Target?.Id, data.MessageCount)
+            : null;
+
+    private async Task BanSelfDeletingScammer(TrackedPost post)
+    {
+        var member = await TryGetFreshMember(post.GuildId, post.AuthorId);
+        var guild = client!.GetGuild(post.GuildId);
+        if (member == null || IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions))
+            return;
+        await member.BanAsync(1, "Auto-ban: posted and deleted 3+ links within an hour (scam pattern)");
+        logger.LogInformation("Banned user {userId} in guild {guildId} for repeatedly deleting their own link messages", post.AuthorId, post.GuildId);
     }
 
     private readonly InviteScamGuard inviteScamGuard = new();
