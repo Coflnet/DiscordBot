@@ -405,3 +405,77 @@ public class BanNoticeTests
         Assert.That(DiscordHandler.BanNoticeText, Does.Not.Contain("invite").IgnoreCase);
     }
 }
+
+public class DmLureTests
+{
+    private const ulong Author = 1;
+    private const ulong Other = 257157356834521098;
+
+    [TestCase("<@257157356834521098> check dm for guide", true)]
+    [TestCase("<@!257157356834521098> Check your DMs", true)]
+    [TestCase("check ur dm's pls", true)]
+    [TestCase("**CHECK DM**", true)]
+    [TestCase("ch\u200Beck dm", true)]
+    [TestCase("\uFF43\uFF48\uFF45\uFF43\uFF4B \uFF44\uFF4D", true)]
+    [TestCase("check the dm settings in discord", false)]
+    [TestCase("check dmg numbers", false)]
+    [TestCase("did you check the guide?", false)]
+    [TestCase("", false)]
+    [TestCase(null, false)]
+    public void PingWithCheckDmText(string? content, bool expected)
+        => Assert.That(DiscordHandler.IsDmLure(content, Author, [Other]), Is.EqualTo(expected));
+
+    [Test]
+    public void NeedsAPingOfSomeoneElse()
+    {
+        Assert.That(DiscordHandler.IsDmLure("check dm for guide", Author, []), Is.False);
+        Assert.That(DiscordHandler.IsDmLure("check dm for guide", Author, [Author]), Is.False);
+    }
+}
+
+public class BlacklistedScamTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 7, 15, 28, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Old = new(2023, 5, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private const string ForumPost = "**Please use the appropriate forum for your inquiry**\n\n> >http://discordapp.com/invite/9uqFCxHBe>\n\n- \u25C6 -";
+    private const string AppPost = "Share your questions / Issues below\ndiscord.com/oauth2/authorize?client_id=1515168788717375579";
+
+    [TestCase(ForumPost)]
+    [TestCase(AppPost)]
+    [TestCase("Share your questions / Issues below\ndiscord.com/oauth2/authorize?client_id=1515168788717375579 <@1>")]
+    // hidden characters and extra spaces in the headline
+    [TestCase("Share your ques​tions  /  Issues below discord.gg/abcdef")]
+    // rotated links
+    [TestCase("Please use the appropriate forum for your inquiry https://discord.gg/abcdef")]
+    [TestCase("Share your questions / issues below\nhttps://discord.com/api/oauth2/authorize?client_id=42")]
+    public void FakeSupportPostBansOldMembers(string content)
+    {
+        Assert.That(DiscordHandler.IsInviteScamCandidate(content), Is.True);
+        Assert.That(DiscordHandler.ShouldBanInviteScam(content, Old, Now), Is.True);
+    }
+
+    [TestCase("http://discordapp.com/invite/9uqFCxHBe", true)]
+    [TestCase("discord.gg/9uqFCxHBe", true)]
+    [TestCase("discord\uFF61gg/9uqFCxHBe", true)]
+    [TestCase("https://discord.com/oauth2/authorize?scope=bot&client_id=1515168788717375579", true)]
+    [TestCase("discord.gg/9uqFCxHBex", false)]
+    [TestCase("discord.com/oauth2/authorize?client_id=15151687887173755790", false)]
+    [TestCase("discord.com/oauth2/authorize?client_id=42", false)]
+    [TestCase("https://discord.gg/coflnet", false)]
+    public void BlacklistedLink(string content, bool expected)
+        => Assert.That(DiscordHandler.HasBlacklistedLink(content), Is.EqualTo(expected));
+
+    [Test]
+    public void BlacklistedLinkAloneBansRecentJoinersOnly()
+    {
+        const string link = "is discord.gg/9uqFCxHBe a scam?";
+        Assert.That(DiscordHandler.ShouldBanInviteScam(link, Now.AddHours(-1), Now), Is.True);
+        Assert.That(DiscordHandler.ShouldBanInviteScam(link, Old, Now), Is.False);
+    }
+
+    [TestCase("Please use the appropriate forum for your inquiry")]
+    [TestCase("Share your questions / issues below https://sky.coflnet.com")]
+    public void HeadlineWithoutInviteOrAppLinkDoesNotBan(string content)
+        => Assert.That(DiscordHandler.ShouldBanInviteScam(content, Now.AddHours(-1), Now), Is.False);
+}

@@ -103,6 +103,23 @@ public class DiscordHandler : BackgroundService
     private static readonly string[] WeakScamPhrases =
         ["walk you through this", "consult the team directly", "talk to the tech team"];
 
+    // Headlines of fake support posts. Scammers rotate the link, so these ban with any invite or app link.
+    private static readonly string[] FakeSupportHeadlines =
+        ["use the appropriate forum for your inquiry", "share your questions / issues below"];
+
+    // Known scam servers and apps. Extend here.
+    private static readonly string[] BlacklistedInviteCodes = ["9uqFCxHBe"];
+    private static readonly string[] BlacklistedAppIds = ["1515168788717375579"];
+
+    private static readonly Regex BlacklistedLinkRegex = new(
+        @"(?:discord(?:app)?\.com/invite|(?<![\w.-])discord\.gg)/(?:" + string.Join('|', BlacklistedInviteCodes) + @")(?![\w-])"
+            + @"|discord(?:app)?\.com/(?:api/)?oauth2/authorize\?(?:[^\s>#]*&)?client_id=(?:" + string.Join('|', BlacklistedAppIds) + @")(?!\d)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly Regex InviteOrAppLinkRegex = new(
+        @"discord(?:app)?\.com/(?:invite/[\w-]|(?:api/)?oauth2/authorize\?)|(?<![\w.-])discord\.gg/[\w-]",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
     private static readonly TimeSpan InviteScamMaxMemberAge = TimeSpan.FromDays(2);
 
     internal static string NormalizeLookAlikeDots(string content)
@@ -114,8 +131,23 @@ public class DiscordHandler : BackgroundService
             return false;
         var normalized = NormalizeLookAlikeDots(content);
         return InviteScamRegex.IsMatch(normalized) || ShortenerComplaintRegex.IsMatch(normalized)
-            || HasSplitInviteLink(content);
+            || HasBlacklistedLink(content) || HasSplitInviteLink(content);
     }
+
+    private static string NormalizeLink(string content)
+        => NormalizeLookAlikeDots(InvisibleCharRegex.Replace(content, ""));
+
+    internal static bool HasBlacklistedLink(string? content)
+        => !string.IsNullOrEmpty(content) && BlacklistedLinkRegex.IsMatch(NormalizeLink(content));
+
+    // Invisible characters, fullwidth letters and extra spaces must not hide a headline.
+    private static bool HasFakeSupportHeadline(string? content)
+        => !string.IsNullOrEmpty(content)
+        && ContainsAny(Regex.Replace(InvisibleCharRegex.Replace(content, "").Normalize(NormalizationForm.FormKC), @"\s+", " "),
+            FakeSupportHeadlines);
+
+    private static bool IsFakeSupportPost(string? content)
+        => HasFakeSupportHeadline(content) && InviteOrAppLinkRegex.IsMatch(NormalizeLink(content!));
 
     internal static bool HasObfuscatedLink(string? content)
         => !string.IsNullOrEmpty(content)
@@ -177,7 +209,8 @@ public class DiscordHandler : BackgroundService
     internal static bool HasStrongScamText(string? content) => ContainsAny(content, StrongScamTexts);
 
     internal static bool HasInviteScamText(string? content)
-        => HasStrongScamText(content) || ContainsAny(content, WeakScamPhrases);
+        => HasStrongScamText(content) || ContainsAny(content, WeakScamPhrases)
+        || HasFakeSupportHeadline(content);
 
     internal static bool IsInviteScamCandidate(string? content)
         => HasInviteScamLink(content) || HasInviteScamText(content) || HasObfuscatedLink(content);
@@ -187,9 +220,12 @@ public class DiscordHandler : BackgroundService
     /// A recent join only counts next to a strong signal (0P£N text, scam link, obfuscated link),
     /// the weak "walk you through this" phrase counts on its own.
     /// A discord invite split over lines is both a scam link and an obfuscated link, so it bans on its own.
+    /// So does a fake support headline next to any invite or app link.
     /// </summary>
     internal static bool ShouldBanInviteScam(string? content, DateTimeOffset? joinedAt, DateTimeOffset now)
     {
+        if (IsFakeSupportPost(content))
+            return true;
         var recentJoin = joinedAt != null && now - joinedAt.Value < InviteScamMaxMemberAge;
         bool[] strong = [HasStrongScamText(content), HasInviteScamLink(content), HasObfuscatedLink(content)];
         var strongCount = strong.Count(s => s);
@@ -197,6 +233,20 @@ public class DiscordHandler : BackgroundService
         var joinSignal = recentJoin && strongCount > 0;
         return strongCount + (weak ? 1 : 0) + (joinSignal ? 1 : 0) >= 2;
     }
+
+    // "<@victim> check dm for guide". Deliberately not "check the dm settings".
+    private static readonly Regex CheckDmRegex = new(
+        @"\bcheck\s+(?:(?:ur|your|my)\s+)?dm(?:'?s)?\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    /// <summary>
+    /// Pings someone else (mention or reply) and tells them to check their DMs. Regular members write
+    /// this too, so it only counts together with having no other messages.
+    /// </summary>
+    internal static bool IsDmLure(string? content, ulong authorId, IEnumerable<ulong> mentionedUserIds)
+        => !string.IsNullOrEmpty(content)
+        && mentionedUserIds.Any(id => id != authorId)
+        && CheckDmRegex.IsMatch(InvisibleCharRegex.Replace(content, "").Normalize(NormalizationForm.FormKC));
 
     /// <summary>Edits that keep the content (embed unfurls, pins) need no new moderation pass.</summary>
     internal static bool IsContentEdit(string? contentBefore, string contentAfter)
@@ -857,14 +907,16 @@ public class DiscordHandler : BackgroundService
         return ModerateEditedMessage(after);
     }
 
-    // Scammers edit their message after posting (e.g. to add a ping), so edits get the invite scam check too.
+    // Scammers edit their message after posting (e.g. to add a ping), so edits get the scam checks too.
     private async Task ModerateEditedMessage(SocketMessage after)
     {
         try
         {
             if (after.Author.IsBot || after.Author.IsWebhook) return;
             var guild = (after.Channel as SocketGuildChannel)?.Guild;
-            await HandleInviteScam(new IncomingMessage(after, after.Author, after.Channel, guild, ForgetBotDelete));
+            var edited = new IncomingMessage(after, after.Author, after.Channel, guild, ForgetBotDelete);
+            if (!await HandleInviteScam(edited))
+                CheckDmLure(edited);
         }
         catch (System.Exception e)
         {
@@ -1100,6 +1152,8 @@ public class DiscordHandler : BackgroundService
             var mentionedUsers = msg.MentionedUsers.ToDictionary(u => u.Id, u => u.Username);
             await persistence.SaveDiscordMessage(MessageController.MapMessage(msg.Source, mentionedUsers));
         }
+
+        CheckDmLure(msg);
 
         // Detect a compromised account dumping images into multiple channels in fast succession.
         if (await HandleMultiChannelImageSpam(msg))
@@ -1613,19 +1667,19 @@ public class DiscordHandler : BackgroundService
             logger.LogInformation("Invite scam signal from user {userId} in guild {guildId} did not qualify for a ban (member found: {found}, joined: {joinedAt})",
                 userId, guild.Id, member != null, member?.JoinedAt);
             inviteScamGuard.Clear(guild.Id, userId);
-            return await DeleteObfuscatedLinkMessage(msg, member, isProtected);
+            return await DeleteBadLinkMessage(msg, member, isProtected);
         }
 
         await BanInviteScammer(msg, member);
         return true;
     }
 
-    // Nobody types look-alike dots in a URL by accident: remove the message even when it is not ban-worthy.
-    private async Task<bool> DeleteObfuscatedLinkMessage(IncomingMessage msg, IGuildUser? member, bool isProtected)
+    // Blacklisted links, and look-alike dots nobody types by accident: remove the message even when it is not ban-worthy.
+    private async Task<bool> DeleteBadLinkMessage(IncomingMessage msg, IGuildUser? member, bool isProtected)
     {
-        if (member == null || isProtected || !HasObfuscatedLink(msg.Content))
+        if (member == null || isProtected || !(HasObfuscatedLink(msg.Content) || HasBlacklistedLink(msg.Content)))
             return false;
-        logger.LogInformation("Deleting message {messageId} of user {userId} with an obfuscated link", msg.Id, member.Id);
+        logger.LogInformation("Deleting message {messageId} of user {userId} with a blacklisted or obfuscated link", msg.Id, member.Id);
         await TryDeleteMessage(msg.Channel.Id, msg.Id);
         return true;
     }
@@ -1660,13 +1714,72 @@ public class DiscordHandler : BackgroundService
         try
         {
             await TryNotifyBeforeBan(user);
-            await user.BanAsync(1, "Auto-ban: invite/complaint ticket scam (two of: recent join, scam text, scam link, obfuscated link)");
+            await user.BanAsync(1, "Auto-ban: fake support / ticket scam (invite or app link)");
             logger.LogInformation("Banned user {userId} in guild {guildId} for the invite/complaint scam", user.Id, user.GuildId);
         }
         catch (Exception e)
         {
             logger.LogError(e, "Failed to ban invite scam user {userId} in guild {guildId}", user.Id, user.GuildId);
             inviteScamGuard.Clear(user.GuildId, user.Id);
+            await TryDeleteMessage(msg.Channel.Id, msg.Id);
+        }
+    }
+
+    private readonly InviteScamGuard dmLureGuard = new();
+
+    // Detached: the history scan takes many REST calls and must not block the gateway.
+    private void CheckDmLure(IncomingMessage msg)
+    {
+        if (msg.Guild is not SocketGuild guild
+            || !IsInviteScamGuild(guild.Id)
+            || !IsDmLure(msg.Content, msg.Author.Id, msg.MentionedUsers.Select(u => u.Id))
+            || !dmLureGuard.TryEnter(guild.Id, msg.Author.Id, DateTimeOffset.UtcNow))
+            return;
+        _ = Task.Run(() => BanDmLureWithoutHistory(msg, guild));
+    }
+
+    private async Task BanDmLureWithoutHistory(IncomingMessage msg, SocketGuild guild)
+    {
+        var userId = msg.Author.Id;
+        try
+        {
+            var member = await TryGetFreshMember(guild.Id, userId);
+            if (member == null)
+            {
+                dmLureGuard.Clear(guild.Id, userId);
+                return;
+            }
+            // The guard stays for these, so repeating the phrase does not repeat the scan.
+            if (IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions))
+                return;
+            var sentAt = msg.Source.Timestamp;
+            // Nothing to find before the join, which keeps the scan short and complete for new members.
+            var since = sentAt - PriorActivityWindow;
+            if (member.JoinedAt > since)
+                since = member.JoinedAt.Value;
+            if (await UserHasMessageInWindow(guild, userId, since, sentAt, new HashSet<ulong> { msg.Id }, strict: true))
+                return;
+            await BanDmLureSender(msg, member);
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Could not check DM lure message {messageId} of user {userId}, not banning", msg.Id, userId);
+            dmLureGuard.Clear(guild.Id, userId);
+        }
+    }
+
+    private async Task BanDmLureSender(IncomingMessage msg, IGuildUser user)
+    {
+        try
+        {
+            await TryNotifyBeforeBan(user);
+            await user.BanAsync(1, "Auto-ban: 'check DM' lure without earlier messages (scam pattern)");
+            logger.LogInformation("Banned user {userId} in guild {guildId} for a DM lure", user.Id, user.GuildId);
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Failed to ban DM lure user {userId} in guild {guildId}", user.Id, user.GuildId);
+            dmLureGuard.Clear(user.GuildId, user.Id);
             await TryDeleteMessage(msg.Channel.Id, msg.Id);
         }
     }
@@ -1803,13 +1916,17 @@ public class DiscordHandler : BackgroundService
     /// Scans recent channel history for any message from <paramref name="userId"/> with a
     /// timestamp in [after, before), ignoring the given message ids. Used to tell a freshly
     /// compromised account (no prior history) apart from an active member.
+    /// <paramref name="strict"/> is for callers that ban: join notices and other system messages do not
+    /// count, and a scan that fails (except for missing access) or hits the page limit throws instead
+    /// of reporting "no history".
     /// </summary>
-    private async Task<bool> UserHasMessageInWindow(SocketGuild guild, ulong userId, DateTimeOffset after, DateTimeOffset before, ISet<ulong> excludeMessageIds)
+    private async Task<bool> UserHasMessageInWindow(SocketGuild guild, ulong userId, DateTimeOffset after, DateTimeOffset before, ISet<ulong> excludeMessageIds, bool strict = false)
     {
         foreach (var textChannel in guild.TextChannels)
         {
             ulong beforeMessageId = 0;
-            for (int page = 0; page < 20; page++)
+            int page;
+            for (page = 0; page < 20; page++)
             {
                 List<IMessage> batch;
                 try
@@ -1818,7 +1935,8 @@ public class DiscordHandler : BackgroundService
                         ? (await textChannel.GetMessagesAsync(limit: 100).FlattenAsync()).ToList()
                         : (await textChannel.GetMessagesAsync(beforeMessageId, Direction.Before, 100).FlattenAsync()).ToList();
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!strict
+                    || ex is global::Discord.Net.HttpException { HttpCode: System.Net.HttpStatusCode.Forbidden })
                 {
                     logger.LogDebug(ex, "Skipping channel {channelId} while scanning history for user {userId}", textChannel.Id, userId);
                     break;
@@ -1828,6 +1946,7 @@ public class DiscordHandler : BackgroundService
                     break;
 
                 if (batch.Any(m => m.Author.Id == userId
+                    && (!strict || m is IUserMessage)
                     && !excludeMessageIds.Contains(m.Id)
                     && m.Timestamp >= after && m.Timestamp < before))
                     return true;
@@ -1838,6 +1957,9 @@ public class DiscordHandler : BackgroundService
 
                 beforeMessageId = batch.Min(m => m.Id);
             }
+
+            if (strict && page == 20)
+                throw new InvalidOperationException($"Channel {textChannel.Id} has too many messages to scan them all");
         }
 
         return false;
