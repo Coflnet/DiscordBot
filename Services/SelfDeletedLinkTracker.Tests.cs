@@ -160,3 +160,73 @@ public class SelfDeletedLinkTrackerTests
         Assert.That(tracker.FirstSelfDeleteAt(1, 5), Is.Null);
     }
 }
+
+public class CheckDmSelfDeleteTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+
+    private static SelfDeletedLinkTracker TrackedCheckDm()
+    {
+        var tracker = new SelfDeletedLinkTracker();
+        tracker.RecordLinkPost(1, 2, 3, 4, T0, [], isCheckDmScam: true);
+        return tracker;
+    }
+
+    [Test]
+    public void CheckDmPostWithoutLinkIsTracked()
+    {
+        var tracker = TrackedCheckDm();
+        Assert.That(tracker.TryTakePost(3, T0.AddMinutes(1), out var post), Is.True);
+        Assert.That(post.IsCheckDmScam, Is.True);
+    }
+
+    [Test]
+    public void DeleteAfterWindowDoesNotBan()
+        => Assert.That(TrackedCheckDm().TryTakePost(3, T0 + SelfDeletedLinkTracker.DeleteWindow + TimeSpan.FromSeconds(1), out _), Is.False);
+
+    [Test]
+    public void EditThatRemovesCheckDmTextUntracksThePost()
+    {
+        var tracker = TrackedCheckDm();
+        tracker.ClearCheckDmFlag(3);
+        Assert.That(tracker.TryTakePost(3, T0.AddMinutes(1), out _), Is.False);
+    }
+
+    [Test]
+    public void ClearingTheFlagKeepsLinkPosts()
+    {
+        var tracker = new SelfDeletedLinkTracker();
+        tracker.RecordLinkPost(1, 2, 3, 4, T0, ["https://a.example"]);
+        tracker.ClearCheckDmFlag(3);
+        Assert.That(tracker.TryTakePost(3, T0, out _), Is.True);
+    }
+
+    [Test]
+    public void EditToLinkOnlyClearsTheFlag()
+    {
+        var tracker = TrackedCheckDm();
+        tracker.RecordLinkPost(1, 2, 3, 4, T0.AddMinutes(1), ["https://a.example"]);
+        tracker.TryTakePost(3, T0.AddMinutes(2), out var post);
+        Assert.That(post.IsCheckDmScam, Is.False);
+    }
+
+    [Test]
+    public void BotDeleteDoesNotBan()
+    {
+        var tracker = TrackedCheckDm();
+        tracker.Forget(3, T0);
+        Assert.That(tracker.TryTakePost(3, T0, out _), Is.False);
+        tracker.RecordLinkPost(1, 2, 3, 4, T0, [], isCheckDmScam: true);
+        Assert.That(tracker.TryTakePost(3, T0, out _), Is.False, "an edit must not track a forgotten message again");
+    }
+
+    [Test]
+    public void CheckDmPostIsNotATypoFix()
+    {
+        var tracker = new SelfDeletedLinkTracker();
+        tracker.RecordLinkPost(1, 2, 3, 4, T0, ["https://a.example"]);
+        tracker.RecordLinkPost(1, 2, 5, 4, T0.AddSeconds(30), [], isCheckDmScam: true);
+        tracker.TryTakePost(3, T0.AddMinutes(1), out var deleted);
+        Assert.That(tracker.IsTypoRepost(deleted, T0.AddMinutes(1)), Is.False);
+    }
+}

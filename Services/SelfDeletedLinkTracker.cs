@@ -1,7 +1,9 @@
 namespace Coflnet.Discord;
 
-/// <summary>A link message that was posted and may get deleted by its author.</summary>
-public sealed record TrackedPost(ulong GuildId, ulong ChannelId, ulong MessageId, ulong AuthorId, DateTimeOffset PostedAt, IReadOnlySet<string> Links);
+/// <summary>
+/// A link message (or a "check DM" ping message, see <c>IsCheckDmScam</c>) that was posted and may get deleted by its author.
+/// </summary>
+public sealed record TrackedPost(ulong GuildId, ulong ChannelId, ulong MessageId, ulong AuthorId, DateTimeOffset PostedAt, IReadOnlySet<string> Links, bool IsCheckDmScam = false);
 
 /// <summary>
 /// Tracks link posts and counts how often a user deletes their own link messages shortly after posting
@@ -30,19 +32,34 @@ public sealed class SelfDeletedLinkTracker
     internal int TrackedPostCount { get { lock (sync) return posts.Count; } }
 
     /// <summary>Tracks a post. An edit of an already tracked post only updates its links.</summary>
-    public void RecordLinkPost(ulong guildId, ulong channelId, ulong messageId, ulong authorId, DateTimeOffset postedAt, IEnumerable<string> links)
+    public void RecordLinkPost(ulong guildId, ulong channelId, ulong messageId, ulong authorId, DateTimeOffset postedAt, IEnumerable<string> links, bool isCheckDmScam = false)
     {
         lock (sync)
         {
-            var post = new TrackedPost(guildId, channelId, messageId, authorId, postedAt, links.ToHashSet());
+            var post = new TrackedPost(guildId, channelId, messageId, authorId, postedAt, links.ToHashSet(), isCheckDmScam);
             if (forgotten.ContainsKey(messageId))
                 return;
             if (posts.TryGetValue(messageId, out var existing))
                 existing.Value = post with { PostedAt = existing.Value.PostedAt };
             else
                 posts[messageId] = order.AddLast(post);
-            LogRecentPost(post);
+            // a link-less ping message would look like a typo fix of a link post
+            if (!isCheckDmScam)
+                LogRecentPost(post);
             PrunePosts(postedAt);
+        }
+    }
+
+    /// <summary>
+    /// An edit removed the check-DM text or ping (and left no link): a tracked check-DM post is no longer
+    /// suspicious and is dropped, so deleting it afterwards cannot ban.
+    /// </summary>
+    public void ClearCheckDmFlag(ulong messageId)
+    {
+        lock (sync)
+        {
+            if (posts.TryGetValue(messageId, out var node) && node.Value.IsCheckDmScam)
+                RemovePost(messageId);
         }
     }
 

@@ -21,7 +21,7 @@ using Coflnet.DiscordBot.Phone;
 using Coflnet.DiscordBot.Telemetry;
 using System.Diagnostics;
 
-public class DiscordHandler : BackgroundService
+public partial class DiscordHandler : BackgroundService
 {
     private const int RealtimeVoiceBufferMilliseconds = 100;
     private const int PhoneAcknowledgementPcmBytes = 48000 * 2 * sizeof(short) * 2;
@@ -864,7 +864,9 @@ public class DiscordHandler : BackgroundService
         {
             if (after.Author.IsBot || after.Author.IsWebhook) return;
             var guild = (after.Channel as SocketGuildChannel)?.Guild;
-            await HandleInviteScam(new IncomingMessage(after, after.Author, after.Channel, guild, ForgetBotDelete));
+            var incoming = new IncomingMessage(after, after.Author, after.Channel, guild, ForgetBotDelete);
+            if (!await HandleInviteScam(incoming))
+                await HandleCheckDmScam(incoming);
         }
         catch (System.Exception e)
         {
@@ -1093,6 +1095,9 @@ public class DiscordHandler : BackgroundService
         var channelName = msg.ChannelName;
 
         if (await HandleInviteScam(msg))
+            return;
+
+        if (await HandleCheckDmScam(msg))
             return;
 
         if (MessageController.IsConfiguredCacheChannel(msg.Channel.Id))
@@ -1450,9 +1455,13 @@ public class DiscordHandler : BackgroundService
             return;
         if ((msg.Channel as SocketGuildChannel)?.Guild is not { } guild || !IsInviteScamGuild(guild.Id))
             return;
-        if (!HasUntrustedLink(msg.Content))
+        var isCheckDm = IsCheckDmScamMessage(guild, msg.Content, msg.Author.Id, msg.MentionedUsers.Select(u => u.Id));
+        if (!isCheckDm && !HasUntrustedLink(msg.Content))
+        {
+            selfDeleteTracker.ClearCheckDmFlag(msg.Id); // an edit removed the ping or text
             return;
-        selfDeleteTracker.RecordLinkPost(guild.Id, msg.Channel.Id, msg.Id, msg.Author.Id, msg.Timestamp, ExtractLinks(msg.Content));
+        }
+        selfDeleteTracker.RecordLinkPost(guild.Id, msg.Channel.Id, msg.Id, msg.Author.Id, msg.Timestamp, ExtractLinks(msg.Content), isCheckDm);
     }
 
     private void ForgetBotDelete(ulong messageId) => selfDeleteTracker.Forget(messageId, DateTimeOffset.UtcNow);
@@ -1494,9 +1503,15 @@ public class DiscordHandler : BackgroundService
     {
         if (!await ObserveAuditLog(post.GuildId))
             return;
-        if (moderatorDeletes.WasModeratedSince(post.GuildId, post.AuthorId, deletedAt - SelfDeletedLinkTracker.DeleteWindow))
+        var moderated = moderatorDeletes.WasModeratedSince(post.GuildId, post.AuthorId, deletedAt - SelfDeletedLinkTracker.DeleteWindow);
+        if (moderated)
         {
             selfDeleteTracker.ClearUser(post.GuildId, post.AuthorId);
+            return;
+        }
+        if (post.IsCheckDmScam)
+        {
+            await BanCheckDmIfStillUnmoderated(post, deletedAt);
             return;
         }
         if (selfDeleteTracker.IsTypoRepost(post, deletedAt))
@@ -1506,6 +1521,16 @@ public class DiscordHandler : BackgroundService
             post.MessageId, post.AuthorId, post.ChannelId, count);
         if (count >= SelfDeletedLinkTracker.BanThreshold)
             await BanIfStillSelfDeleting(post);
+    }
+
+    // The audit log lags: look again right before the single-strike ban.
+    private async Task BanCheckDmIfStillUnmoderated(TrackedPost post, DateTimeOffset deletedAt)
+    {
+        if (!await ObserveAuditLog(post.GuildId))
+            return;
+        if (moderatorDeletes.WasModeratedSince(post.GuildId, post.AuthorId, deletedAt - SelfDeletedLinkTracker.DeleteWindow))
+            return;
+        await BanSelfDeletingScammer(post, CheckDmSelfDeleteBanReason);
     }
 
     private async Task BanIfStillSelfDeleting(TrackedPost post)
@@ -1548,15 +1573,15 @@ public class DiscordHandler : BackgroundService
             ? DeleteAuditEntry.Create(entry.Id, data.Target?.Id, data.MessageCount)
             : null;
 
-    private async Task BanSelfDeletingScammer(TrackedPost post)
+    private async Task BanSelfDeletingScammer(TrackedPost post, string reason = "Auto-ban: posted and deleted 3+ links within an hour (scam pattern)")
     {
         var member = await TryGetFreshMember(post.GuildId, post.AuthorId);
         var guild = client!.GetGuild(post.GuildId);
         if (member == null || IsProtectedMember(guild.OwnerId, member.Id, member.RoleIds, member.GuildPermissions))
             return;
         await TryNotifyBeforeBan(member);
-        await member.BanAsync(1, "Auto-ban: posted and deleted 3+ links within an hour (scam pattern)");
-        logger.LogInformation("Banned user {userId} in guild {guildId} for repeatedly deleting their own link messages", post.AuthorId, post.GuildId);
+        await member.BanAsync(1, reason);
+        logger.LogInformation("Banned user {userId} in guild {guildId} for self-deleting scam messages ({reason})", post.AuthorId, post.GuildId, reason);
     }
 
     // Generic on purpose: naming the rule that triggered would help scammers avoid it.
