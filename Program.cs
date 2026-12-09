@@ -36,6 +36,7 @@ builder.Services.AddSingleton<IPlayerNameApi, PlayerNameApi>(di => new PlayerNam
 builder.Services.AddSingleton<IConnectApi, ConnectApi>(di => new ConnectApi(builder.Configuration["MCCONNECT_BASE_URL"]));
 builder.Services.AddSingleton<Coflnet.Payments.Client.Api.IUserApi, Coflnet.Payments.Client.Api.UserApi>(di => new Coflnet.Payments.Client.Api.UserApi(builder.Configuration["PAYMENTS_BASE_URL"]));
 builder.Services.AddSingleton<Coflnet.Payments.Client.Api.ITransactionApi, Coflnet.Payments.Client.Api.TransactionApi>(di => new Coflnet.Payments.Client.Api.TransactionApi(builder.Configuration["PAYMENTS_BASE_URL"]));
+builder.Services.AddSingleton<Coflnet.Payments.Client.Api.ITierSlotsApi, Coflnet.Payments.Client.Api.TierSlotsApi>(di => new Coflnet.Payments.Client.Api.TierSlotsApi(builder.Configuration["PAYMENTS_BASE_URL"]));
 builder.Services.AddSingleton<Coflnet.Payments.Client.Api.ITopUpApi, Coflnet.Payments.Client.Api.TopUpApi>(di => new Coflnet.Payments.Client.Api.TopUpApi(builder.Configuration["PAYMENTS_BASE_URL"]));
 builder.Services.AddSingleton<Coflnet.Payments.Client.Api.IProductsApi, Coflnet.Payments.Client.Api.ProductsApi>(di => new Coflnet.Payments.Client.Api.ProductsApi(builder.Configuration["PAYMENTS_BASE_URL"]));
 builder.Services.AddSingleton<ChatService>();

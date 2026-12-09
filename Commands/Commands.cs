@@ -26,6 +26,8 @@ public class Commands : InteractionModuleBase
     IConnectApi connectApi;
     Coflnet.Payments.Client.Api.IUserApi userApi;
     Coflnet.Payments.Client.Api.ITopUpApi topUpApi;
+    Coflnet.Payments.Client.Api.ITierSlotsApi tierSlotsApi;
+    IPlayerNameApi playerNameApi;
     IVpsApi vpsApi;
     IConfiguration configuration;
     public Commands(ISearchApi searchApi,
@@ -39,7 +41,9 @@ public class Commands : InteractionModuleBase
                     Coflnet.Payments.Client.Api.IUserApi userApi,
                     Coflnet.Payments.Client.Api.ITopUpApi topUpApi,
                     IConfiguration configuration,
-                    IVpsApi vpsApi)
+                    IVpsApi vpsApi,
+                    Coflnet.Payments.Client.Api.ITierSlotsApi tierSlotsApi,
+                    IPlayerNameApi playerNameApi)
     {
         this.searchApi = searchApi;
         this.logger = logger;
@@ -53,6 +57,8 @@ public class Commands : InteractionModuleBase
         this.topUpApi = topUpApi;
         this.configuration = configuration;
         this.vpsApi = vpsApi;
+        this.tierSlotsApi = tierSlotsApi;
+        this.playerNameApi = playerNameApi;
     }
 
     public override Task BeforeExecuteAsync(ICommandInfo command)
@@ -265,11 +271,14 @@ public class Commands : InteractionModuleBase
             }
             logger.LogInformation("User {userId} ({id}) requested transactions of {user}", Context.User.GlobalName, Context.User.Id, userId);
             var transactionsTask = transactionApi.TransactionUUserIdGetAsync(userId, 0, 10);
+            var slotsTask = GetTierSlots(userId);
             var userInfo = await userApi.UserUserIdGetAsync(userId);
             var transactions = await transactionsTask;
+            var slots = await slotsTask;
             await FollowupAsync("", ephemeral: true, embed: new EmbedBuilder()
                 .WithTitle("Transactions for " + userId)
-                .WithDescription(TransactionsDescription(userInfo, transactions))
+                .WithDescription(TransactionsDescription(userInfo, transactions)
+                    + "\n\n" + TierSlotsDescription(userId, slots, DateTime.UtcNow))
                 .WithColor(Color.Green)
                 .Build());
         }
@@ -279,6 +288,124 @@ public class Commands : InteractionModuleBase
             try { await FollowupAsync("An error occurred while fetching transactions", ephemeral: true); } catch { }
         }
     }
+
+    // Slots are shown next to the transactions so a purchase that went into a slot is
+    // visible. Slots assigned to one of the user's Minecraft accounts are the ones the
+    // user cannot see on their account page. A failure here must not hide the transactions.
+    private async Task<TierSlotOverview> GetTierSlots(string userId)
+    {
+        try
+        {
+            var owned = tierSlotsApi.ApiTierSlotsOwnerOwnerIdGetAsync(userId);
+            var received = tierSlotsApi.ApiTierSlotsAccessGetAsync(userId);
+            var accounts = (await connectApi.ConnectUserUserIdGetAsync(userId))?.Accounts?
+                .Select(a => NormalizeMinecraftUuid(a.AccountUuid)).Where(u => u != null)
+                .Distinct().Take(MaxLinkedAccounts).ToList() ?? new List<string>();
+            var perAccount = await Task.WhenAll(accounts.Select(async uuid =>
+                (uuid, slots: await tierSlotsApi.ApiTierSlotsAccessGetAsync(userId, uuid))));
+            var ownedSlots = await owned;
+            var names = await GetPlayerNames(accounts
+                .Concat(ownedSlots.Select(s => NormalizeMinecraftUuid(s.MinecraftUuid)))
+                .Where(u => u != null).Distinct().ToList());
+            return new TierSlotOverview(ownedSlots, await received,
+                perAccount.ToDictionary(a => a.uuid, a => a.slots), names);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not load tier slots for {user}", userId);
+            return null;
+        }
+    }
+
+    private async Task<Dictionary<string, string>> GetPlayerNames(List<string> uuids)
+    {
+        if (uuids.Count == 0)
+            return new Dictionary<string, string>();
+        try
+        {
+            return (await playerNameApi.PlayerNameNamesBatchPostAsync(uuids))?
+                .Where(n => !string.IsNullOrEmpty(n.Value))
+                .ToDictionary(n => NormalizeMinecraftUuid(n.Key) ?? n.Key, n => n.Value)
+                ?? new Dictionary<string, string>();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not resolve player names for tier slots");
+            return new Dictionary<string, string>();
+        }
+    }
+
+    internal record TierSlotOverview(
+        IEnumerable<Coflnet.Payments.Client.Model.TierSlotAccess> Owned,
+        IEnumerable<Coflnet.Payments.Client.Model.TierSlotAccess> Received,
+        IReadOnlyDictionary<string, List<Coflnet.Payments.Client.Model.TierSlotAccess>> ByMinecraftAccount,
+        IReadOnlyDictionary<string, string> PlayerNames);
+
+    internal const int MaxListedSlots = 10;
+    internal const int MaxLinkedAccounts = 20;
+
+    internal static string TierSlotsDescription(string userId, TierSlotOverview overview, DateTime now)
+    {
+        if (overview == null)
+            return "Premium slots: could not be loaded";
+        string Name(string uuid)
+        {
+            var key = NormalizeMinecraftUuid(uuid);
+            return key != null && overview.PlayerNames.TryGetValue(key, out var name)
+                ? $"`{name}`" : $"`{uuid}`";
+        }
+        string From(Coflnet.Payments.Client.Model.TierSlotAccess s)
+            => s.OwnerId == userId ? "own slot" : $"from user {s.OwnerId}";
+        var lines = new List<string>();
+
+        var onAccounts = overview.ByMinecraftAccount
+            .SelectMany(a => a.Value.Where(s => s.Expires > now).Select(s => (uuid: a.Key, slot: s)))
+            .OrderBy(a => a.slot.Expires).ToList();
+        lines.Add($"Premium on linked Minecraft accounts: **{onAccounts.Count}**"
+            + (overview.ByMinecraftAccount.Count == 0 ? " (no linked accounts)" : ""));
+        AddCapped(lines, onAccounts.Select(a =>
+            $"{Name(a.uuid)}: #{a.slot.Id} {a.slot.Tier} until {FormatSlotTime(a.slot.Expires)}, {From(a.slot)}"
+            + (string.IsNullOrEmpty(a.slot.AssignedUserId) ? "" : $" (only for user {a.slot.AssignedUserId})")));
+
+        var active = overview.Owned.Where(s => s.Expires > now).OrderBy(s => s.Expires).ToList();
+        var expired = overview.Owned.Count() - active.Count;
+        lines.Add($"Premium slots owned: **{active.Count}** active" + (expired > 0 ? $", {expired} expired" : ""));
+        AddCapped(lines, active.Select(s => $"#{s.Id} {s.Tier} until {FormatSlotTime(s.Expires)} → {SlotTarget(s, Name)}"));
+
+        var toAccount = overview.Received
+            .Where(s => s.OwnerId != userId && s.Expires > now && string.IsNullOrEmpty(s.MinecraftUuid))
+            .OrderBy(s => s.Expires).ToList();
+        if (toAccount.Count > 0)
+        {
+            lines.Add($"Assigned to this account by others: **{toAccount.Count}**");
+            AddCapped(lines, toAccount.Select(s => $"#{s.Id} {s.Tier} until {FormatSlotTime(s.Expires)} from user {s.OwnerId}"));
+        }
+        return string.Join("\n", lines);
+    }
+
+    private static void AddCapped(List<string> lines, IEnumerable<string> entries)
+    {
+        var list = entries.ToList();
+        lines.AddRange(list.Take(MaxListedSlots));
+        if (list.Count > MaxListedSlots)
+            lines.Add($"… {list.Count - MaxListedSlots} more");
+    }
+
+    private static string SlotTarget(Coflnet.Payments.Client.Model.TierSlotAccess slot, Func<string, string> name)
+    {
+        var target = new List<string>();
+        if (!string.IsNullOrEmpty(slot.MinecraftUuid))
+            target.Add("mc " + name(slot.MinecraftUuid));
+        if (!string.IsNullOrEmpty(slot.AssignedUserId))
+            target.Add($"user {slot.AssignedUserId}");
+        return target.Count == 0 ? "unassigned" : string.Join(" + ", target);
+    }
+
+    internal static string NormalizeMinecraftUuid(string value)
+        => Guid.TryParse(value, out var uuid) && uuid != Guid.Empty ? uuid.ToString("N") : null;
+
+    private static string FormatSlotTime(DateTime time)
+        => time.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
 
     internal static string TransactionsDescription(
         Coflnet.Payments.Client.Model.User userInfo,
