@@ -82,6 +82,46 @@ public class CheckDmScamTests
     public void DoesNotBan(string content, bool pingsOther, DiscordHandler.AuthorHistory history)
         => Assert.That(DiscordHandler.ShouldBanCheckDm(content, Author, pingsOther ? OtherPing : [Author], history), Is.False);
 
+    [TestCase("discord.com/oauth2/authorize?client_id=1515168788717375579  <@257157356834521098>")]
+    [TestCase("https://discord.com/oauth2/authorize?client_id=1515168788717375579")]
+    [TestCase("https://discord.com/api/oauth2/authorize?client_id=1&scope=bot")]
+    [TestCase("https://discord.com/api/v10/oauth2/authorize?client_id=1")]
+    [TestCase("https://discordapp.com/oauth2/authorize?client_id=1")]
+    [TestCase("https://canary.discord.com/oauth2/authorize?client_id=1")]
+    [TestCase("www.discord.com/oauth2/authorize?client_id=1")]
+    [TestCase("[claim reward](https://discord.com/oauth2/authorize?client_id=1)")]
+    [TestCase("<https://discord.com/oauth2/authorize?client_id=1>")]
+    [TestCase("DISCORD.COM/OAUTH2/AUTHORIZE?client_id=1")]
+    [TestCase("discord。com/oauth2/authorize?client_id=1")]
+    [TestCase("discord.com\\oauth2\\authorize?client_id=1")]
+    [TestCase("disc​ord.com/**oauth2**/authorize?client_id=1")]
+    public void DetectsDiscordAuthLink(string content)
+        => Assert.That(DiscordHandler.HasDiscordAuthLink(content), Is.True);
+
+    [TestCase("discord.com/channels/1/2/3")]
+    [TestCase("https://discord.gg/coflnet")]
+    [TestCase("notdiscord.com/oauth2/authorize?client_id=1")]
+    [TestCase("discord.com/oauth2/token")]
+    [TestCase("how do i authorize the bot")]
+    [TestCase("")]
+    [TestCase(null)]
+    public void IgnoresOtherLinks(string? content)
+        => Assert.That(DiscordHandler.HasDiscordAuthLink(content), Is.False);
+
+    [Test]
+    public void AuthLinkPingFromNewAccountBans()
+    {
+        const string content = "discord.com/oauth2/authorize?client_id=1515168788717375579  <@257157356834521098>";
+        Assert.That(DiscordHandler.ShouldBanCheckDm(content, Author, OtherPing, DiscordHandler.AuthorHistory.None), Is.True);
+    }
+
+    [TestCase(false, DiscordHandler.AuthorHistory.None)]
+    [TestCase(true, DiscordHandler.AuthorHistory.HasOther)]
+    [TestCase(true, DiscordHandler.AuthorHistory.Unknown)]
+    public void AuthLinkDoesNotBanWithoutPingOrWithHistory(bool pingsOther, DiscordHandler.AuthorHistory history)
+        => Assert.That(DiscordHandler.ShouldBanCheckDm("https://discord.com/oauth2/authorize?client_id=1", Author,
+            pingsOther ? OtherPing : [Author], history), Is.False);
+
     private const ulong Current = 100, Join = 50, Old = 60, Stranger = 7;
 
     private static DiscordHandler.AuthorHistory Classify(

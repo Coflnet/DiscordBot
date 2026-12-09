@@ -6,7 +6,9 @@ using Discord.WebSocket;
 
 /// <summary>
 /// "check DM" scam: the scammer pings someone with "check dm for guide" and sends the phishing link by DM,
-/// so the server message has no link. Only accounts without any other message in the guild are banned.
+/// so the server message has no link. The same goes for a ping with a Discord app authorization link
+/// ("discord.com/oauth2/authorize?client_id=..."), which gets the victim to authorize a malicious app.
+/// Only accounts without any other message in the guild are banned.
 /// </summary>
 public partial class DiscordHandler
 {
@@ -35,6 +37,11 @@ public partial class DiscordHandler
         string.Join('|', CheckDmPatterns.Select(p => $"(?:{p})")),
         RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromMilliseconds(100)); // own literal: static init order across partial files
 
+    // Discord OAuth2 app authorization link, with or without scheme, also via the api path or ptb/canary.
+    private static readonly Regex DiscordAuthLinkRegex = new(
+        @"(?<![\w.-])(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com/+(?:api/+(?:v\d+/+)?)?oauth2/+authorize",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+
     private static readonly Regex MarkdownCharRegex = new(@"[*_~|`]", RegexOptions.Compiled);
 
     private static readonly MessageType[] RealMessageTypes = [MessageType.Default, MessageType.Reply];
@@ -42,13 +49,20 @@ public partial class DiscordHandler
     private readonly InviteScamGuard checkDmScamGuard = new();
 
     internal static bool HasCheckDmText(string? content)
+        => MatchesNormalized(CheckDmRegex, content);
+
+    /// <summary>A Discord app authorization link ("discord.com/oauth2/authorize?client_id=..."), also split by markdown or look-alike dots.</summary>
+    internal static bool HasDiscordAuthLink(string? content)
+        => MatchesNormalized(DiscordAuthLinkRegex, content is null ? null : NormalizeLookAlikeDots(content).Replace('\\', '/'));
+
+    private static bool MatchesNormalized(Regex regex, string? content)
     {
         if (string.IsNullOrEmpty(content))
             return false;
         var visible = InvisibleCharRegex.Replace(content, "").Normalize(NormalizationForm.FormKC).Replace('’', '\'');
         try
         {
-            return CheckDmRegex.IsMatch(MarkdownCharRegex.Replace(visible, ""));
+            return regex.IsMatch(MarkdownCharRegex.Replace(visible, ""));
         }
         catch (RegexMatchTimeoutException)
         {
@@ -78,8 +92,9 @@ public partial class DiscordHandler
         return totalResults > own.Count ? AuthorHistory.HasOther : AuthorHistory.None;
     }
 
+    /// <summary>A ping of another user with "check DM" text or a Discord app authorization link.</summary>
     internal static bool IsCheckDmPost(string? content, ulong authorId, IEnumerable<ulong> mentionedUserIds)
-        => HasCheckDmText(content) && PingsOtherUser(authorId, mentionedUserIds);
+        => (HasCheckDmText(content) || HasDiscordAuthLink(content)) && PingsOtherUser(authorId, mentionedUserIds);
 
     /// <summary>True when every pinged user other than the author is protected: scammers ping victims, not staff.</summary>
     internal static bool AllOtherPingedProtected(ulong authorId, IEnumerable<ulong> mentionedUserIds, Func<ulong, bool> isProtected)
@@ -104,7 +119,7 @@ public partial class DiscordHandler
     internal static bool ShouldBanCheckDm(string? content, ulong authorId, IEnumerable<ulong> mentionedUserIds, AuthorHistory history)
         => IsCheckDmPost(content, authorId, mentionedUserIds) && history == AuthorHistory.None;
 
-    private const string CheckDmSelfDeleteBanReason = "Auto-ban: pinged a user with 'check DM' and deleted the message (DM scam)";
+    private const string CheckDmSelfDeleteBanReason = "Auto-ban: pinged a user with 'check DM' or an app authorization link and deleted the message (DM scam)";
 
     /// <returns>true if the message was handled (banned or deleted) and processing should stop.</returns>
     private async Task<bool> HandleCheckDmScam(IncomingMessage msg)
@@ -167,7 +182,7 @@ public partial class DiscordHandler
         try
         {
             await TryNotifyBeforeBan(user);
-            await user.BanAsync(1, "Auto-ban: pinged a user with 'check DM' and has no other messages (DM scam)");
+            await user.BanAsync(1, "Auto-ban: pinged a user with 'check DM' or an app authorization link and has no other messages (DM scam)");
             logger.LogInformation("Banned user {userId} in guild {guildId} for the check-DM scam", user.Id, user.GuildId);
         }
         catch (Exception e)
