@@ -223,21 +223,18 @@ public class GithubCommands : InteractionModuleBase
             Func<int, string?> evidenceMarker = number => attachEvidence
                 ? $"<!-- coflnet-discord-evidence:v1 binding={evidence.CreateBinding("Coflnet/" + repo, number, reportGuildId, reportChannelId, reportMessageId, reportGuildId == 0 ? invokingUserId : 0, sourceKind)} -->"
                 : null;
-            var issue = await FileIssue(author, github, repo, newIssue, evidenceMarker);
-            Console.WriteLine("Created issue " + issue.NodeId);
-
-            // assign issue onto first project board in organization with memex
-            await PutIssueOnBoard(issue.NodeId);
+            var (issue, warnings) = await FileIssue(author, github, repo, newIssue, evidenceMarker,
+                invokingUserId, PutIssueOnBoard, logger);
 
             var description = $"Issue created at https://github.com/Coflnet/{repo}/issues/{issue.Number}";
             if (EvidenceApplies(repo) && !attachEvidence)
                 description += "\nDiscord evidence was not attached.";
-            foreach (var note in extraNotes ?? Enumerable.Empty<string>())
+            foreach (var note in warnings.Concat(extraNotes ?? Enumerable.Empty<string>()))
                 description += "\n" + note;
             await FollowupAsync("", embed: new EmbedBuilder()
                 .WithTitle("Issue created")
                 .WithDescription(description)
-                .WithColor(Color.Green)
+                .WithColor(warnings.Count == 0 ? Color.Green : Color.Orange)
                 .Build(), ephemeral: !canread);
         }
         catch (ApiException apiEx)
@@ -263,8 +260,9 @@ public class GithubCommands : InteractionModuleBase
     /// The issue is authored with the invoking user's own token (<paramref name="author"/>); assigning it stays on the
     /// bot token (<paramref name="bot"/>), which has the org permissions a contributor's token may lack.
     /// </summary>
-    internal static async Task<Octokit.Issue> FileIssue(IGitHubClient author, IGitHubClient bot, string repo, NewIssue newIssue,
-        Func<int, string?> evidenceMarker)
+    internal static async Task<(Octokit.Issue Issue, IReadOnlyList<string> Warnings)> FileIssue(
+        IGitHubClient author, IGitHubClient bot, string repo, NewIssue newIssue, Func<int, string?> evidenceMarker,
+        ulong invokingUserId, Func<string, Task> putIssueOnBoard, ILogger<GithubCommands> logger)
     {
         var issue = await author.Issue.Create("Coflnet", repo, newIssue);
         if (evidenceMarker(issue.Number) is { } marker)
@@ -277,10 +275,27 @@ public class GithubCommands : InteractionModuleBase
                     new IssueUpdate { State = ItemState.Closed, StateReason = ItemStateReason.NotPlanned }),
                 marker);
         }
-        var assignees = string.Equals(repo, "SkySniper", StringComparison.OrdinalIgnoreCase)
+        var assignees = invokingUserId == GitHubClientProvider.LegacyOperatorId
+            && string.Equals(repo, "SkySniper", StringComparison.OrdinalIgnoreCase)
             ? new[] { "Ekwav", "ekwav-agent" } : new[] { "Ekwav" };
-        await bot.Issue.Assignee.AddAssignees("Coflnet", repo, issue.Number, new(assignees));
-        return issue;
+        var warnings = new List<string>();
+        await TryIssueFollowup(() => bot.Issue.Assignee.AddAssignees("Coflnet", repo, issue.Number, new(assignees)),
+            "Could not assign the issue.");
+        await TryIssueFollowup(() => putIssueOnBoard(issue.NodeId), "Could not add the issue to the project board.");
+        return (issue, warnings);
+
+        async Task TryIssueFollowup(Func<Task> action, string warning)
+        {
+            try
+            {
+                await action();
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("{Warning} Issue {Issue} in {Repo} ({Category})", warning, issue.Number, repo, e.GetType().Name);
+                warnings.Add(warning);
+            }
+        }
     }
 
     internal static bool CanBindEvidence(string repository, ulong guildId, ulong messageId)

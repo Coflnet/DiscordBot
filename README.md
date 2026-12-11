@@ -112,7 +112,12 @@ of its own, added exactly like `GitHubToken` and stored next to it, named `GitHu
 - **Token scope**: use a fine-grained token limited to the Coflnet repositories, Issues read/write only,
   with an expiry, so a leaked token can do little.
 - `GitHubToken` stays required: the bot assigns, adds to the board and autocompletes with it, and it
-  still covers the original operator without an own entry.
+  also files issues for the original operator unless they have a personal token.
+
+Only the original Discord operator can automatically assign `ekwav-agent` on SkySniper.
+Other reports go to `Ekwav` for triage. A maintainer can assign the agent on GitHub later.
+If assignment or board placement fails, use the issue link in the confirmation to finish
+that step on GitHub. Running `/issue` again would create a duplicate.
 
 ## Moderation message retention
 
