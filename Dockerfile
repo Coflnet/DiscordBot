@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS build
 WORKDIR /build
 COPY DiscordBot.csproj DiscordBot.csproj
 RUN dotnet restore
@@ -22,11 +22,11 @@ RUN case "${TARGETARCH}" in \
     && unzip -q /tmp/libdave.zip -d /opt/libdave \
     && rm /tmp/libdave.zip
 
-# -extra includes ICU + tzdata. Without it (plain -chiseled) .NET runs in
-# globalization-invariant mode, and Discord.Net throws CultureNotFoundException
-# while handling GUILD_AVAILABLE, so guild channels are never cached and inbound
-# (Discord->Minecraft) message forwarding silently breaks.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra
+# Keep ICU and tzdata for Discord.Net culture handling during GUILD_AVAILABLE.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7
+RUN apt-get update \
+    && apt-get install -y --only-upgrade --no-install-recommends libc6 libc-bin \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 COPY --from=build /app .
@@ -38,5 +38,7 @@ COPY --from=voice-native /usr/lib/*/libsodium.so* /usr/lib/
 COPY --from=voice-native /usr/lib/*/libstdc++.so* /usr/lib/
 
 ENV ASPNETCORE_URLS=http://+:8000
+
+USER $APP_UID
 
 ENTRYPOINT ["dotnet", "DiscordBot.dll", "--hostBuilder:reloadConfigOnChange=false"]
