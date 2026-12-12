@@ -100,6 +100,25 @@ amount at zero. `/reward query` looks up an email's or account's balance
 entries via the read-only `WRITE_TOKEN`-gated balance/ledger endpoints; the raw
 email is only ever hashed client-side, never sent to or stored by the ledger.
 
+## GitHub tokens for /issue
+
+`/issue` files issues as the person who runs it, with their own GitHub token. Each token is a secret
+of its own, added exactly like `GitHubToken` and stored next to it, named `GitHubTokens__<discordId>`
+(the loader turns `__` into `:`). Never put tokens in `appsettings*.json`.
+
+- **Add or rotate a person**: set `GitHubTokens__<discordId>` the same way `GitHubToken` is set, then
+  restart the bot.
+- **Remove a person**: delete their `GitHubTokens__<discordId>` and restart.
+- **Token scope**: use a fine-grained token limited to the Coflnet repositories, Issues read/write only,
+  with an expiry, so a leaked token can do little.
+- `GitHubToken` stays required: the bot assigns, adds to the board and autocompletes with it, and it
+  also files issues for the original operator unless they have a personal token.
+
+Only the original Discord operator can automatically assign `ekwav-agent` on SkySniper.
+Other reports go to `Ekwav` for triage. A maintainer can assign the agent on GitHub later.
+If assignment or board placement fails, use the issue link in the confirmation to finish
+that step on GitHub. Running `/issue` again would create a duplicate.
+
 ## Moderation message retention
 
 Messages of channels that @everyone can see (for voice and stage chat: view and connect) in the

@@ -14,6 +14,7 @@ public class GithubCommands : InteractionModuleBase
     IssueEvidenceService evidence;
     IssueDraftService drafts;
     DiscordHandler discord;
+    GitHubClientProvider githubClients;
     internal const int MaxPublicIssueImages = 3;
     internal const int MaxPublicIssueImageBytes = 10 << 20;
     const int MaxIssueSourceMessages = 25;
@@ -24,7 +25,7 @@ public class GithubCommands : InteractionModuleBase
     static readonly HashSet<string> PastedIssueImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".webp" };
 
     public GithubCommands(GitHubClient github, Octokit.GraphQL.Connection connection, ILogger<GithubCommands> logger,
-        IssueEvidenceService evidence, IssueDraftService drafts, DiscordHandler discord)
+        IssueEvidenceService evidence, IssueDraftService drafts, DiscordHandler discord, GitHubClientProvider githubClients)
     {
         this.github = github;
         this.connection = connection;
@@ -32,6 +33,7 @@ public class GithubCommands : InteractionModuleBase
         this.evidence = evidence;
         this.drafts = drafts;
         this.discord = discord;
+        this.githubClients = githubClients;
     }
 
     [SlashCommand("issue", "Creates a github issue", true)]
@@ -53,7 +55,7 @@ public class GithubCommands : InteractionModuleBase
             await DeferAsync(true);
         }
         var callingChannel = Context.Channel;
-        if (Context.User.Id != 267680402594988033)
+        if (!githubClients.TryGet(Context.User.Id, out _))
         {
             await FollowupAsync("This can currently only be executed if you connected your Github account");
             return;
@@ -211,41 +213,28 @@ public class GithubCommands : InteractionModuleBase
         {
             Body = body,
         };
+        if (!githubClients.TryGet(invokingUserId, out var author))
+        {
+            await FollowupAsync("This can currently only be executed if you connected your Github account", ephemeral: true);
+            return;
+        }
         try
         {
-            var issue = await github.Issue.Create("Coflnet", repo, newIssue);
-
-            if (attachEvidence)
-            {
-                var binding = evidence.CreateBinding("Coflnet/" + repo, issue.Number, reportGuildId, reportChannelId,
-                    reportMessageId, reportGuildId == 0 ? invokingUserId : 0, sourceKind);
-                var marker = $"<!-- coflnet-discord-evidence:v1 binding={binding} -->";
-                body += "\n" + marker;
-                await FinalizeEvidenceMarker(
-                    () => github.Issue.Update("Coflnet", repo, issue.Number, new IssueUpdate { Body = body }),
-                    async () => (await github.Issue.Get("Coflnet", repo, issue.Number)).Body,
-                    () => github.Issue.Update("Coflnet", repo, issue.Number,
-                        new IssueUpdate { State = ItemState.Closed, StateReason = ItemStateReason.NotPlanned }),
-                    marker);
-            }
-
-            var assignees = string.Equals(repo, "SkySniper", StringComparison.OrdinalIgnoreCase)
-                ? new[] { "Ekwav", "ekwav-agent" } : new[] { "Ekwav" };
-            await github.Issue.Assignee.AddAssignees("Coflnet", repo, issue.Number, new(assignees));
-            Console.WriteLine("Created issue " + issue.NodeId);
-
-            // assign issue onto first project board in organization with memex
-            await PutIssueOnBoard(issue.NodeId);
+            Func<int, string?> evidenceMarker = number => attachEvidence
+                ? $"<!-- coflnet-discord-evidence:v1 binding={evidence.CreateBinding("Coflnet/" + repo, number, reportGuildId, reportChannelId, reportMessageId, reportGuildId == 0 ? invokingUserId : 0, sourceKind)} -->"
+                : null;
+            var (issue, warnings) = await FileIssue(author, github, repo, newIssue, evidenceMarker,
+                invokingUserId, PutIssueOnBoard, logger);
 
             var description = $"Issue created at https://github.com/Coflnet/{repo}/issues/{issue.Number}";
             if (EvidenceApplies(repo) && !attachEvidence)
                 description += "\nDiscord evidence was not attached.";
-            foreach (var note in extraNotes ?? Enumerable.Empty<string>())
+            foreach (var note in warnings.Concat(extraNotes ?? Enumerable.Empty<string>()))
                 description += "\n" + note;
             await FollowupAsync("", embed: new EmbedBuilder()
                 .WithTitle("Issue created")
                 .WithDescription(description)
-                .WithColor(Color.Green)
+                .WithColor(warnings.Count == 0 ? Color.Green : Color.Orange)
                 .Build(), ephemeral: !canread);
         }
         catch (ApiException apiEx)
@@ -264,6 +253,48 @@ public class GithubCommands : InteractionModuleBase
         {
             Console.WriteLine(e);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// The issue is authored with the invoking user's own token (<paramref name="author"/>); assigning it stays on the
+    /// bot token (<paramref name="bot"/>), which has the org permissions a contributor's token may lack.
+    /// </summary>
+    internal static async Task<(Octokit.Issue Issue, IReadOnlyList<string> Warnings)> FileIssue(
+        IGitHubClient author, IGitHubClient bot, string repo, NewIssue newIssue, Func<int, string?> evidenceMarker,
+        ulong invokingUserId, Func<string, Task> putIssueOnBoard, ILogger<GithubCommands> logger)
+    {
+        var issue = await author.Issue.Create("Coflnet", repo, newIssue);
+        if (evidenceMarker(issue.Number) is { } marker)
+        {
+            var body = newIssue.Body + "\n" + marker;
+            await FinalizeEvidenceMarker(
+                () => author.Issue.Update("Coflnet", repo, issue.Number, new IssueUpdate { Body = body }),
+                async () => (await author.Issue.Get("Coflnet", repo, issue.Number)).Body,
+                () => author.Issue.Update("Coflnet", repo, issue.Number,
+                    new IssueUpdate { State = ItemState.Closed, StateReason = ItemStateReason.NotPlanned }),
+                marker);
+        }
+        var assignees = invokingUserId == GitHubClientProvider.LegacyOperatorId
+            && string.Equals(repo, "SkySniper", StringComparison.OrdinalIgnoreCase)
+            ? new[] { "Ekwav", "ekwav-agent" } : new[] { "Ekwav" };
+        var warnings = new List<string>();
+        await TryIssueFollowup(() => bot.Issue.Assignee.AddAssignees("Coflnet", repo, issue.Number, new(assignees)),
+            "Could not assign the issue.");
+        await TryIssueFollowup(() => putIssueOnBoard(issue.NodeId), "Could not add the issue to the project board.");
+        return (issue, warnings);
+
+        async Task TryIssueFollowup(Func<Task> action, string warning)
+        {
+            try
+            {
+                await action();
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("{Warning} Issue {Issue} in {Repo} ({Category})", warning, issue.Number, repo, e.GetType().Name);
+                warnings.Add(warning);
+            }
         }
     }
 

@@ -55,12 +55,17 @@ builder.Services.AddSingleton<ProfileClient>();
 builder.Services.AddSingleton<UserInfoUpdater>();
 builder.Services.AddSingleton<GitHubClient>(di =>
 {
+    // Still required with GitHubTokens set: /issue assigns, adds to the board and autocompletes with this bot token.
+    var token = builder.Configuration["GitHubToken"];
+    if (string.IsNullOrWhiteSpace(token))
+        throw new InvalidOperationException("GitHubToken is not set. /issue needs this bot token even when GitHubTokens has per-user tokens.");
     var github = new GitHubClient(new ProductHeaderValue("CoflnetBot"))
     {
-        Credentials = new Credentials(builder.Configuration["GitHubToken"])
+        Credentials = new Credentials(token)
     };
     return github;
 });
+builder.Services.AddSingleton<GitHubClientProvider>();
 builder.Services.AddResponseCaching();
 builder.Services.AddSingleton<Octokit.GraphQL.Connection>(di =>
 {
