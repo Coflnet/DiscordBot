@@ -21,6 +21,8 @@
     <PackageReference Include="Coflnet.Sky.PlayerName.Client" Version="0.2.4" />
     <PackageReference Include="Discord.Net" Version="3.20.1" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.*" />
+    <!-- Transitive via Microsoft.IdentityModel.Tokens; 10.0.2 has GHSA-jhxf-6qff-p2jg (high) -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Octokit" Version="14.0.0" />
     <PackageReference Include="Octokit.GraphQL" Version="0.4.0-beta" />
     <PackageReference Include="QuestPDF" Version="2026.9.1" />
