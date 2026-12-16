@@ -56,7 +56,7 @@ public sealed class ScreenshotSearchTests
     [TestCase("cropped.png")]
     public async Task FindsItemWithoutFilters(string file)
     {
-        var result = await Service().Search(Screenshot(file), default);
+        var result = await Service().Search(Screenshot(file), "7", new(), default);
 
         Assert.That(result?.Item.Tag, Is.EqualTo("RIFT_PRISM"));
         Assert.That(result!.Filters, Is.Empty);
@@ -65,7 +65,7 @@ public sealed class ScreenshotSearchTests
     [Test]
     public async Task FindsAllFiltersOfDrill()
     {
-        var result = await Service().Search(Screenshot("drill.png"), default);
+        var result = await Service().Search(Screenshot("drill.png"), "7", new(), default);
 
         Assert.That(result?.Item.Tag, Is.EqualTo("GEMSTONE_DRILL_4"));
         Assert.That(result!.Filters, Is.EquivalentTo(new Dictionary<string, string>
@@ -85,15 +85,18 @@ public sealed class ScreenshotSearchTests
             ["UnlockedSlots"] = "1"
         }));
         Assert.That(result.TotalCount, Is.EqualTo(1));
-        Assert.That(result.Shown.Select(s => s.Text), Is.EqualTo(new[] { "Fleet reforge", "Recombobulated", "Flowstate 3", "Compact 10",
-            "Efficiency 10", "Experience 4", "Fortune 4", "Lapidary 5", "Looting 6", "Prismatic 5", "Perfect Amber gem", "1 unlocked gem slot" }));
+        Assert.That(result.Shown.Select(s => s.Text), Is.EqualTo(new[]
+            { "1 unlocked gem slot", "Perfect Amber gem", "Recombobulated", "Fortune 4" }));
+        Assert.That(result.HiddenCount, Is.EqualTo(8));
+        // 20% below the median, the undercut of the user
+        Assert.That((result.Lowball!.Price, result.Lowball.SettingsLoaded), Is.EqualTo((40_000_000, true)));
     }
 
     [TestCase("locked-slots.png", null)]
     [TestCase("unlocked-slots.png", "2")]
     public async Task TellsLockedAndUnlockedSlotsApart(string file, string? unlocked)
     {
-        var result = await Service().Search(Screenshot(file), default);
+        var result = await Service().Search(Screenshot(file), "7", new(), default);
 
         Assert.That(result?.Item.Tag, Is.EqualTo("FLAMING_CHESTPLATE"));
         Assert.That(result!.Filters.GetValueOrDefault("UnlockedSlots"), Is.EqualTo(unlocked));
@@ -103,7 +106,7 @@ public sealed class ScreenshotSearchTests
     [Test]
     public async Task ReadsStarsAndShiftedRarity()
     {
-        var result = await Service().Search(Screenshot("fishing-rod.png"), default);
+        var result = await Service().Search(Screenshot("fishing-rod.png"), "7", new(), default);
 
         Assert.That(result?.Item.Tag, Is.EqualTo("HELLFIRE_ROD"));
         Assert.That(result!.Filters, Is.EquivalentTo(new Dictionary<string, string>
@@ -119,10 +122,10 @@ public sealed class ScreenshotSearchTests
     [Test]
     public async Task OtherFilesAndEmptyImagesFindNothing()
     {
-        Assert.That(await Service().Search(Encoding.UTF8.GetBytes("no image"), default), Is.Null);
+        Assert.That(await Service().Search(Encoding.UTF8.GetBytes("no image"), "7", new(), default), Is.Null);
         // 1x1 png
         var pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
-        Assert.That(await Service().Search(pixel, default), Is.Null);
+        Assert.That(await Service().Search(pixel, "7", new(), default), Is.Null);
     }
 
     [Test]
@@ -303,7 +306,7 @@ public sealed class ScreenshotSearchTests
     [TestCase("prismatic", "Prismatic 5", "PRISTINE")]
     public void EnchantmentNamesAndPrices(string filter, string text, string tag)
         => Assert.That(FilterNames.Describe(new Dictionary<string, string> { [filter] = "5" }, new Dictionary<string, long> { [tag + ";5"] = 7 }),
-            Is.EqualTo(new[] { new FilterNames.Entry(text, 7) }));
+            Has.Count.EqualTo(1).And.ItemAt(0).Matches<FilterNames.Entry>(e => e.Text == text && e.Value == 7));
 
     [Test]
     public void GemsAreCombinedAndMostValuableIsKept()
@@ -311,6 +314,7 @@ public sealed class ScreenshotSearchTests
         var filters = new Dictionary<string, string>
         {
             ["Reforge"] = "fleet",
+            ["Stars"] = "5",
             ["fortune"] = "4",
             ["compact"] = "10",
             ["efficiency"] = "10",
@@ -326,22 +330,131 @@ public sealed class ScreenshotSearchTests
 
         var all = FilterNames.Describe(filters, prices);
 
-        Assert.That(FilterNames.MostValuable(all, 5), Is.EqualTo(new FilterNames.Entry[]
-            { new("Fleet reforge", null), new("2x Perfect Amber gem", 2000), new("Efficiency 10", 1500), new("Compact 10", 400), new("Fortune 4", 10) }));
+        var best = FilterNames.MostValuable(all, 0, 12);
+        Assert.That(best.Select(e => (e.Text, e.Value)), Is.EqualTo(new (string, long?)[]
+            { ("5 stars", null), ("2x Perfect Amber gem", 2000), ("Efficiency 10", 1500), ("Compact 10", 400), ("Fortune 4", 10) }));
+        Assert.That(FilterNames.MostValuable(all, 400, 12), Is.EqualTo(best.Take(3)));
+        Assert.That(FilterNames.MostValuable(all, 0, 2), Is.EqualTo(best.Take(2)));
+        // all filters of both gems
+        Assert.That(best[1].Filters.Select(f => f.Key), Is.EqualTo(new[] { "amber0Gem", "mining0Gem", "mining0GemType" }));
     }
 
     [Test]
     public void ReplyTellsHowManyFiltersAreHidden()
     {
         var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), new Dictionary<string, string> { ["looting_new"] = "5" },
-            [new("Looting 5", 1)], 18, 0, []);
+            [new("Looting 5", 1, [new("looting_new", "5")])], 18, 0, []);
 
         Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.StartWith("- Looting 5\n-# and 18 less valuable"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result with { Shown = [] }).Description, Does.StartWith("-# 18 less valuable"));
+    }
+
+    [Test]
+    public void ThirdLinkOnlyHasTheMostValuableFilters()
+    {
+        var filters = new Dictionary<string, string> { ["looting_new"] = "5", ["sharpness"] = "5" };
+        var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), filters, [new("Looting 5", 1, [new("looting_new", "5")])], 1, 2, [], true);
+
+        Assert.That(Links(result), Is.EqualTo(new[]
+        {
+            ("Open search", "https://sky.coflnet.com/auctions?tags=HYPERION&looting_new=5&sharpness=5"),
+            ("Most valuable filters", "https://sky.coflnet.com/auctions?tags=HYPERION&looting_new=5"),
+            ("Without filters", "https://sky.coflnet.com/auctions?tags=HYPERION")
+        }));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("No active auction matches all filters, **2** match the filters above"));
+        // it would be the same as the other ones
+        Assert.That(Links(result with { HiddenCount = 0 }), Has.Count.EqualTo(2));
+        Assert.That(Links(result with { Shown = [], HiddenCount = 2 }), Has.Count.EqualTo(2));
+    }
+
+    private static List<(string, string)> Links(ScreenshotSearchResult result)
+        => ScreenshotSearchCommand.CreateButtons(result).Components.Cast<ActionRowComponent>().SelectMany(r => r.Components)
+            .Cast<ButtonComponent>().Select(b => (b.Label, b.Url)).ToList();
+
+    [Test]
+    public void SettingsAreStoredOnTheAccount()
+    {
+        var account = new DiscordAccountInfo();
+        Assert.That(ScreenshotSearchSettings.Load(account), Is.EqualTo(new ScreenshotSearchSettings(0, 12)));
+
+        new ScreenshotSearchSettings(250_000, 5).Store(account);
+
+        Assert.That(ScreenshotSearchSettings.Load(account), Is.EqualTo(new ScreenshotSearchSettings(250_000, 5)));
+    }
+
+    // price * (100 - undercut - adjustments for value, volume and similar items), the lower one is used
+    [TestCase(2_000_000_000, 1_900_000_000, 5, "a", 1_805_000_000, 1_710_000_000)] // median 10-2-3=5%: 1900M, lbin 10-2-3=5%: 1805M
+    [TestCase(50_000_000, 0, 5, "a", 45_000_000, 42_500_000)] // median 10%
+    [TestCase(5_000_000, 9_000_000, 1, "a", 4_250_000, 4_000_000)] // median 10+2+3=15%
+    [TestCase(5_000_000, 9_000_000, 0.4f, "a", 4_150_000, 4_150_000)] // median 10+2+3+2=17%, the worst case does not get slower
+    [TestCase(50_000_000, 60_000_000, 5, "b", 44_000_000, 41_500_000)] // median 10+2=12%, from other items
+    public void LowballIsCalculatedLikeInTheMod(long median, long lbin, float volume, string medianKey, long price, long worstCase)
+    {
+        var lowball = Lowball.Create(new(lbin, median, volume, "a", medianKey, "a"), new(LowballMedUndercut: 10), true)!;
+
+        Assert.That((lowball.Price, lowball.WorstCase, lowball.Exact), Is.EqualTo((price, worstCase, medianKey == "a")));
+    }
+
+    [Test]
+    public void NoLowballIfDisabledOrWithoutPrice()
+    {
+        Assert.That(Lowball.Create(new(50_000_000, 50_000_000, 5, "a", "a", "a"), new(LowballMedUndercut: 100), true), Is.Null);
+        Assert.That(Lowball.Create(new(0, 0, 0, null, null, "a"), new(), true), Is.Null);
+    }
+
+    [TestCase("")]
+    [TestCase("""{"Fields":[["LBIN"]],"CustomFormat":null}""")]
+    public void UnchangedLowballSettingsAreTheDefaultOnes(string json)
+        => Assert.That(LowballSettings.Parse(json), Is.EqualTo(new LowballSettings(0, 10, 2, 5)));
+
+    [Test]
+    public void LowballSettingsCanBeEncodedTwice()
+        => Assert.That(LowballSettings.Parse(JsonSerializer.Serialize("""{"LowballMedUndercut":15,"LowballHideWorstCase":true}""")),
+            Is.EqualTo(new LowballSettings(LowballMedUndercut: 15, LowballHideWorstCase: true)));
+
+    [Test]
+    public void ItemHasTheSameDataAsInTheGame()
+    {
+        var item = ItemData.Create("HYPERION", "MYTHIC", new Dictionary<string, string>
+        {
+            ["Reforge"] = "Heroic", ["Recombobulated"] = "true", ["Stars"] = "6-10", ["looting_new"] = "7", ["ManaStealEnchant"] = "3",
+            ["sapphire0Gem"] = "PERFECT", ["combat0Gem"] = "FINE", ["combat0GemType"] = "JASPER", ["UnlockedSlots"] = "2", ["PerfectGemsCount"] = "1",
+            ["DrillPartFuelTank"] = "PERFECTLY_CUT_FUEL_TANK", ["AbilityScroll"] = "IMPLOSION_SCROLL WITHER_SHIELD_SCROLL"
+        });
+
+        Assert.That(JsonSerializer.Serialize(item), Is.EqualTo("""
+            {"count":1,"nbt":{"minecraft:custom_name":"HYPERION","minecraft:lore":["MYTHIC"],"minecraft:custom_data":{"id":"HYPERION","modifier":"Heroic",
+            "rarity_upgrades":1,"upgrade_level":6,"drill_part_fuel_tank":"perfectly_cut_fuel_tank","ability_scroll":["IMPLOSION_SCROLL","WITHER_SHIELD_SCROLL"],
+            "enchantments":{"looting_new":7,"mana_steal":3},"gems":{"SAPPHIRE_0":"PERFECT","COMBAT_0":"FINE","COMBAT_0_gem":"JASPER"}}}}
+            """.ReplaceLineEndings("")));
+    }
+
+    [TestCase(1, "LEGENDARY", 0)]
+    [TestCase(100, "LEGENDARY", 25_353_230)]
+    [TestCase(100, "COMMON", 5_624_785)]
+    [TestCase(200, "LEGENDARY", 210_255_385)]
+    public void PetExperienceOfLevel(int level, string rarity, long experience)
+        => Assert.That(ItemData.PetExperience(level, rarity), Is.EqualTo(experience));
+
+    [TestCase("Ability: Wither Impact RIGHT CLICK", "IMPLOSION_SCROLL SHADOW_WARP_SCROLL WITHER_SHIELD_SCROLL")]
+    [TestCase("Ability: Wither Shield RIGHT CLICK", "WITHER_SHIELD_SCROLL")]
+    [TestCase("Ability: Instant Transmission", null)]
+    public void FindsAbilityScrolls(string line, string? scrolls)
+    {
+        var options = new Dictionary<string, List<string>>
+        {
+            ["AbilityScroll"] = ["Any", "IMPLOSION_SCROLL SHADOW_WARP_SCROLL WITHER_SHIELD_SCROLL", "WITHER_SHIELD_SCROLL", "None"]
+        };
+        var lines = new[] { new TooltipReader.Line([new(line, 0, 100, 10, 8, 9, 100) { Columns = [] }]) };
+
+        var filters = TooltipFilters.Create(new("Hyperion", "HYPERION", null, ""), "Hyperion", lines, GemSlots.None, null, options);
+
+        Assert.That(filters.GetValueOrDefault("AbilityScroll"), Is.EqualTo(scrolls));
     }
 
     private static ScreenshotSearchService Service()
     {
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection([new("API_BASE_URL", "http://api")]).Build();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection([new("API_BASE_URL", "http://api"), new("SETTINGS_BASE_URL", "http://settings")]).Build();
         return new(new FakeApi(), configuration, NullLogger<ScreenshotSearchService>.Instance);
     }
 
@@ -375,6 +488,9 @@ public sealed class ScreenshotSearchTests
                 },
                 "/api/filter/options?itemTag=RIFT_PRISM" => new[] { new { name = "Recombobulated", options = new[] { "true", "false" } } },
                 "/api/filter/options?itemTag=GEMSTONE_DRILL_4" => DrillOptions.Select(o => new { name = o.Key, options = o.Value }),
+                "/api/prices/neu" => new Dictionary<string, long> { ["PERFECT_AMBER_GEM"] = 30, ["RECOMBOBULATOR_3000"] = 20, ["FORTUNE;4"] = 10 },
+                "/api/price/nbt" => new[] { new { lbin = 60_000_000, median = 50_000_000, volume = 5, lbinKey = "a", medianKey = "a", itemKey = "a" } },
+                "/Settings/7/description" => new { LowballMedUndercut = 20 },
                 _ when url.StartsWith("/api/item/search/") => Array.Empty<object>(),
                 _ when url.StartsWith("/api/auctions/active/filter?tags=") => new
                 {

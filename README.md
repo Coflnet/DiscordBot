@@ -122,8 +122,17 @@ that step on GitHub. Running `/issue` again would create a duplicate.
 ## Search with a screenshot
 
 Right click a message with a screenshot of an item, then Apps > `Search item on auctions`. The bot reads the
-item, reforge, stars, enchantments, gemstones, unlocked slots, drill parts and pet details and links the matching auction search.
+item, reforge, stars, enchantments, ability scrolls, gemstones, unlocked slots, drill parts and pet details and links the
+matching auction search, once with all filters and once with only the most valuable ones.
 It needs premium or higher and works with the normal tooltip and the Iconographic mod.
+
+`/screenshot-search-settings` changes what counts as valuable: `min-craft-cost` (default 0) ignores everything that adds
+that many coins or less, reforges and enchantments without a market price like those from the enchanting table count as 0.
+`max-filters` (default 12) limits how many are used.
+
+The reply also recommends a lowball price. It uses the undercut settings of the user (`/cofl set medUndercut`,
+`/cofl set lbinUndercut`, ...) from the settings service at `SETTINGS_BASE_URL` and the same calculation as the trade menu
+of the mod (`TradeInfoDisplay` in SkyApi), so changes there have to be copied to `Lowball.cs`.
 
 Users can only add the command to their account, and use it in other servers and direct messages, if
 **User Install** is enabled for the application in the Discord developer portal (Installation).

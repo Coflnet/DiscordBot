@@ -56,13 +56,38 @@ public class ScreenshotSearchCommand : InteractionModuleBase
             await FollowupAsync("The image could not be loaded.", ephemeral: true);
             return;
         }
-        if (await search.Search(image.Data, timeout.Token) is not { } result)
+        if (await search.Search(image.Data, account.UserId, ScreenshotSearchSettings.Load(account), timeout.Token) is not { } result)
         {
             await FollowupAsync("Could not find an item on this image. It needs to be an original screenshot (no photo, not resized) "
                 + "with the whole description of the item. Cropping it to the description can help.", ephemeral: true);
             return;
         }
         await FollowupAsync(embed: CreateEmbed(result), components: CreateButtons(result), ephemeral: true);
+    }
+
+    [SlashCommand("screenshot-search-settings", "Choose which filters of a screenshot search count as valuable")]
+    [IntegrationType(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)]
+    [CommandContextType(InteractionContextType.PrivateChannel, InteractionContextType.BotDm, InteractionContextType.Guild)]
+    public async Task UpdateSettings(
+        [Summary("min-craft-cost", "Ignore everything that adds this many coins or less, default 0")] [MinValue(0)] long? minCraftCost = null,
+        [Summary("max-filters", "How many filters to use at most, default 12")] [MinValue(1)] [MaxValue(ScreenshotSearchSettings.HighestMaxFilters)] int? maxFilters = null)
+    {
+        await DeferAsync(ephemeral: true);
+        var account = await persistence.GetDiscordAccountInfo(Context.User.Id);
+        if (string.IsNullOrEmpty(account?.UserId))
+        {
+            await FollowupAsync("Please run `/update-mc-user` first to link your account.", ephemeral: true);
+            return;
+        }
+        var settings = ScreenshotSearchSettings.Load(account);
+        if (minCraftCost != null || maxFilters != null)
+        {
+            settings = new(minCraftCost ?? settings.MinCraftCost, maxFilters ?? settings.MaxFilters);
+            settings.Store(account);
+            await persistence.SaveDiscordAccountInfo(account);
+        }
+        await FollowupAsync($"Screenshot searches show up to **{settings.MaxFilters}** filters that add more than "
+            + $"**{settings.MinCraftCost.ToString("N0", CultureInfo.InvariantCulture)}** coins.", ephemeral: true);
     }
 
     internal static string? FindImage(IMessage message)
@@ -72,32 +97,58 @@ public class ScreenshotSearchCommand : InteractionModuleBase
     internal static Embed CreateEmbed(ScreenshotSearchResult result)
     {
         var filters = result.Filters.Count == 0 ? "No filters found, searching for all of them."
-            : string.Join('\n', result.Shown.Select(f => $"- {f.Text}"));
-        if (result.HiddenCount > 0)
-            filters += $"\n-# and {result.HiddenCount} less valuable, the search includes them too";
+            : string.Join('\n', result.Shown.Select(f => $"- {f.Text}").Concat(result.HiddenCount == 0 ? [] :
+                [$"-# {(result.Shown.Count > 0 ? "and " : "")}{result.HiddenCount} less valuable, the search in the title includes them too"]));
         var auctions = result.TotalCount switch
         {
             null => "The auctions could not be loaded, the link still works.",
             0 => "No active auction matches all filters, remove some of them on the website.",
-            var count => $"**{count}** active, the cheapest:\n" + string.Join('\n', result.Cheapest.Select(a =>
+            var count => (result.MatchesShown ? $"No active auction matches all filters, **{count}** match" + (count == 1 ? "es" : "") + " the filters above" : $"**{count}** active")
+                + ", the cheapest:\n" + string.Join('\n', result.Cheapest.Select(a =>
                 $"[{a.Price.ToString("N0", CultureInfo.InvariantCulture)} coins]({ScreenshotSearchService.Website}/auction/{a.Uuid}) {Format.Sanitize(a.ItemName)}"))
         };
         return new EmbedBuilder()
             .WithTitle(result.Item.Name)
-            .WithUrl(ScreenshotSearchService.SearchUrl(result.Item.Tag, result.Filters))
-            .WithDescription($"{filters}\n\n{auctions}")
+            .WithUrl(result.Url)
+            .WithDescription($"{filters}\n\n{(result.Lowball == null ? "" : Describe(result.Lowball) + "\n\n")}{auctions}")
             .WithFooter("Read from the screenshot, check the filters before you buy")
             .WithColor(Color.Green)
             .Build();
     }
 
+    private static string Describe(Lowball lowball)
+    {
+        var settings = lowball.Settings;
+        var text = $"Lowball for **{FormatCoins(lowball.Price)}** coins";
+        if (!settings.LowballHideWorstCase && lowball.WorstCase < lowball.Price)
+            text += $" (worst case {FormatCoins(lowball.WorstCase)})";
+        if (!settings.LowballHideBreakdown)
+            text += "\n-# " + string.Join(", ", new[] { ("median", lowball.Median), ("lowest BIN", lowball.Lbin) }.Where(p => p.Item2.Value > 0)
+                    .Select(p => $"{p.Item1} {FormatCoins(p.Item2.Value)} - {p.Item2.Undercut}%"))
+                + $", {lowball.Volume.ToString("0.#", CultureInfo.InvariantCulture)} sales per day{(lowball.Exact ? "" : ", estimated from similar items")}";
+        if (!lowball.SettingsLoaded)
+            text += "\n-# Your lowball settings could not be loaded, this uses the default ones";
+        else if (settings.LowballMedUndercut == 0)
+            text += "\n-# Change your undercut ingame with `/cofl set medUndercut 10` and `/cofl set lbinUndercut 10`";
+        return text;
+    }
+
+    private static string FormatCoins(long coins) => coins switch
+    {
+        >= 1_000_000_000 => (coins / 1e9).ToString("0.##", CultureInfo.InvariantCulture) + "B",
+        >= 1_000_000 => (coins / 1e6).ToString("0.#", CultureInfo.InvariantCulture) + "M",
+        >= 1_000 => (coins / 1e3).ToString("0.#", CultureInfo.InvariantCulture) + "K",
+        _ => coins.ToString(CultureInfo.InvariantCulture)
+    };
+
     internal static MessageComponent CreateButtons(ScreenshotSearchResult result)
     {
         var buttons = new ComponentBuilder();
-        var url = ScreenshotSearchService.SearchUrl(result.Item.Tag, result.Filters);
         // the title of the embed has the same link
-        if (url.Length <= MaxButtonUrlLength)
-            buttons.WithButton("Open search", style: ButtonStyle.Link, url: url);
+        if (result.Url.Length <= MaxButtonUrlLength)
+            buttons.WithButton("Open search", style: ButtonStyle.Link, url: result.Url);
+        if (result.Shown.Count > 0 && result.HiddenCount > 0 && result.MostValuableUrl.Length <= MaxButtonUrlLength)
+            buttons.WithButton("Most valuable filters", style: ButtonStyle.Link, url: result.MostValuableUrl);
         if (result.Filters.Count > 0)
             buttons.WithButton("Without filters", style: ButtonStyle.Link, url: ScreenshotSearchService.SearchUrl(result.Item.Tag, []));
         return buttons.Build();

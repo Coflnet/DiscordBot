@@ -6,12 +6,19 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 /// <param name="Title">The name as written on the tooltip</param>
 /// <param name="Item">The item it belongs to</param>
 /// <param name="Filters">Recognized filters, keys and values as used by the auction search</param>
-/// <param name="Shown">Readable filters, only the most valuable ones if there are many</param>
+/// <param name="Shown">The most valuable filters</param>
 /// <param name="HiddenCount">How many filters are not in <paramref name="Shown"/></param>
 /// <param name="TotalCount">Active auctions matching all filters, null if it could not be loaded</param>
 /// <param name="Cheapest">The cheapest of them</param>
+/// <param name="MatchesShown">If no auction matches all filters and these match the ones in <paramref name="Shown"/></param>
+/// <param name="Lowball">What to pay when lowballing, null if there is no price for it</param>
 internal sealed record ScreenshotSearchResult(string Title, TooltipItem Item, IReadOnlyDictionary<string, string> Filters,
-    IReadOnlyList<FilterNames.Entry> Shown, int HiddenCount, int? TotalCount, IReadOnlyList<ScreenshotSearchService.Auction> Cheapest);
+    IReadOnlyList<FilterNames.Entry> Shown, int HiddenCount, int? TotalCount, IReadOnlyList<ScreenshotSearchService.Auction> Cheapest, bool MatchesShown = false, Lowball? Lowball = null)
+{
+    internal string Url => ScreenshotSearchService.SearchUrl(Item.Tag, Filters);
+    /// <summary>Only searches for the filters in <see cref="Shown"/></summary>
+    internal string MostValuableUrl => ScreenshotSearchService.SearchUrl(Item.Tag, Shown.SelectMany(f => f.Filters));
+}
 
 /// <summary>Turns a screenshot of an item into an auction search</summary>
 public sealed class ScreenshotSearchService
@@ -19,7 +26,6 @@ public sealed class ScreenshotSearchService
     internal const string HttpClientName = "screenshot-search";
     internal const string Website = "https://sky.coflnet.com";
     private const int MaxReforgeWords = 2;
-    private const int MaxShownFilters = 12;
 
     internal sealed record Auction(string Uuid, string ItemName, long StartingBid, long HighestBidAmount, bool Bin)
     {
@@ -31,6 +37,7 @@ public sealed class ScreenshotSearchService
 
     private readonly IHttpClientFactory httpClients;
     private readonly string apiUrl;
+    private readonly string? settingsUrl;
     private readonly ILogger<ScreenshotSearchService> logger;
     private readonly ConcurrentDictionary<string, Rgb?[]> gemIcons = new();
 
@@ -39,10 +46,15 @@ public sealed class ScreenshotSearchService
         this.httpClients = httpClients;
         this.logger = logger;
         apiUrl = configuration["API_BASE_URL"]!.TrimEnd('/');
+        settingsUrl = configuration["SETTINGS_BASE_URL"]?.TrimEnd('/');
     }
 
+    /// <param name="data">The image</param>
+    /// <param name="userId">Whose lowball settings to use</param>
+    /// <param name="settings">Which filters are the most valuable ones</param>
+    /// <param name="cancellationToken">Stops the search</param>
     /// <returns>null if there is no known item on the image</returns>
-    internal async Task<ScreenshotSearchResult?> Search(byte[] data, CancellationToken cancellationToken)
+    internal async Task<ScreenshotSearchResult?> Search(byte[] data, string userId, ScreenshotSearchSettings settings, CancellationToken cancellationToken)
     {
         var (image, lines) = await Task.Run(() =>
         {
@@ -61,11 +73,16 @@ public sealed class ScreenshotSearchService
                 .ToDictionary(o => o.Name, o => o.Options);
             var slots = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, cancellationToken));
             var filters = TooltipFilters.Create(item, title, lines, slots, StarReader.Read(run, image), options);
-            var auctions = await FindAuctions(item.Tag, filters, cancellationToken);
-            var all = FilterNames.Describe(filters, new Dictionary<string, long>());
-            var shown = all.Count <= MaxShownFilters ? all
-                : FilterNames.MostValuable(FilterNames.Describe(filters, await GetPrices(cancellationToken)), MaxShownFilters);
-            return new(title, item, filters, shown, all.Count - shown.Count, auctions?.TotalCount, auctions?.Items ?? []);
+            var auctionsTask = FindAuctions(item.Tag, filters, cancellationToken);
+            var lowballTask = GetLowball(item, TooltipFilters.Rarity(lines) ?? item.Tier, filters, userId, cancellationToken);
+            var prices = await GetPrices(cancellationToken);
+            var all = FilterNames.Describe(filters, prices ?? []);
+            var shown = prices == null ? all.Take(settings.MaxFilters).ToList() : FilterNames.MostValuable(all, settings.MinCraftCost, settings.MaxFilters);
+            var auctions = await auctionsTask;
+            var matchesShown = auctions?.TotalCount == 0 && shown.Count > 0 && shown.Count < all.Count;
+            if (matchesShown)
+                auctions = await FindAuctions(item.Tag, shown.SelectMany(f => f.Filters), cancellationToken);
+            return new(title, item, filters, shown, all.Count - shown.Count, auctions?.TotalCount, auctions?.Items ?? [], matchesShown, await lowballTask);
         }
         return null;
     }
@@ -94,7 +111,7 @@ public sealed class ScreenshotSearchService
         return null;
     }
 
-    private async Task<AuctionPage?> FindAuctions(string tag, Dictionary<string, string> filters, CancellationToken cancellationToken)
+    private async Task<AuctionPage?> FindAuctions(string tag, IEnumerable<KeyValuePair<string, string>> filters, CancellationToken cancellationToken)
     {
         try
         {
@@ -108,7 +125,42 @@ public sealed class ScreenshotSearchService
         }
     }
 
-    private async Task<Dictionary<string, long>> GetPrices(CancellationToken cancellationToken)
+    private async Task<Lowball?> GetLowball(TooltipItem item, string? rarity, Dictionary<string, string> filters, string userId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var settingsTask = GetLowballSettings(userId, cancellationToken);
+            var response = await httpClients.CreateClient(HttpClientName).PostAsJsonAsync($"{apiUrl}/api/price/nbt",
+                new { jsonNbt = new { slots = new[] { ItemData.Create(item.Tag, rarity, filters) } } }, cancellationToken);
+            var settings = await settingsTask;
+            var price = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<List<PriceEstimate?>>(cancellationToken))?.FirstOrDefault();
+            return price == null ? null : Lowball.Create(price, settings ?? new(), settings != null);
+        }
+        // the search works without it
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(e, "Could not load the price of {tag} for a screenshot", item.Tag);
+            return null;
+        }
+    }
+
+    /// <returns>null if they could not be loaded</returns>
+    private async Task<LowballSettings?> GetLowballSettings(string userId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return LowballSettings.Parse(await httpClients.CreateClient(HttpClientName)
+                .GetStringAsync($"{settingsUrl}/Settings/{Uri.EscapeDataString(userId)}/description", cancellationToken));
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(e, "Could not load the lowball settings of a user");
+            return null;
+        }
+    }
+
+    /// <returns>null if they could not be loaded</returns>
+    private async Task<Dictionary<string, long>?> GetPrices(CancellationToken cancellationToken)
     {
         try
         {
@@ -116,9 +168,9 @@ public sealed class ScreenshotSearchService
         }
         catch (HttpRequestException e)
         {
-            // only decides which filters are shown
+            // only decides which filters are the most valuable
             logger.LogWarning(e, "Could not load prices for the filters of a screenshot");
-            return [];
+            return null;
         }
     }
 

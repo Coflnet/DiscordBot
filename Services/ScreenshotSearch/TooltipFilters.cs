@@ -66,6 +66,13 @@ internal static class TooltipFilters
     internal static string? RarityOf(TooltipReader.Run run) => Rarities.OrderByDescending(r => r.Length)
         .FirstOrDefault(r => run.Text == r || run.Text.StartsWith(r + " ", StringComparison.Ordinal));
 
+    // "LEGENDARY DRILL", the mod has the type in an own tag
+    private static (TooltipReader.Run run, string? rarity) FindRarity(IReadOnlyList<TooltipReader.Line> lines)
+        => lines.SelectMany(l => l.Runs).Select(run => (run, rarity: RarityOf(run))).LastOrDefault(r => r.rarity != null);
+
+    /// <returns>The rarity including upgrades, null if it is not on the image</returns>
+    internal static string? Rarity(IReadOnlyList<TooltipReader.Line> lines) => FindRarity(lines).rarity;
+
     internal static (string Name, int Level)? ParsePet(string name)
         => PetName.Match(name) is { Success: true } match ? (match.Groups[2].Value, int.Parse(match.Groups[1].Value)) : null;
 
@@ -83,6 +90,7 @@ internal static class TooltipFilters
         AddRarity(item, title, lines, options, filters);
         if (stars != null && options.ContainsKey("Stars"))
             filters["Stars"] = stars;
+        AddAbilityScrolls(lines, options, filters);
         AddEnchantments(lines, options, filters);
         AddGems(slots.Gems, options, filters);
         AddUnlockedSlots(slots, options, filters);
@@ -102,8 +110,7 @@ internal static class TooltipFilters
     private static void AddRarity(TooltipItem item, string title, IReadOnlyList<TooltipReader.Line> lines,
         IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
     {
-        // "LEGENDARY DRILL", the mod has the type in an own tag
-        var found = lines.SelectMany(l => l.Runs).Select(run => (run, rarity: RarityOf(run))).LastOrDefault(r => r.rarity != null);
+        var found = FindRarity(lines);
         if (ParsePet(title) is { } pet)
         {
             if (options.ContainsKey("PetLevel"))
@@ -123,6 +130,19 @@ internal static class TooltipFilters
         var normal = Array.IndexOf(Rarities, item.Tier?.Replace('_', ' '));
         if (found.run.Decorated || normal >= 0 && Array.IndexOf(Rarities, found.rarity) == normal + 1)
             filters["Recombobulated"] = "true";
+    }
+
+    private static void AddAbilityScrolls(IReadOnlyList<TooltipReader.Line> lines, IReadOnlyDictionary<string, List<string>> options,
+        Dictionary<string, string> filters)
+    {
+        if (!options.TryGetValue("AbilityScroll", out var combinations))
+            return;
+        string[] scrolls = ["Implosion", "Shadow Warp", "Wither Shield"];
+        bool HasAbility(string name) => lines.SelectMany(l => l.Runs).Any(r => r.Text.Contains("Ability: " + name, StringComparison.Ordinal));
+        // all of them together become a new ability
+        var ids = scrolls.Where(s => HasAbility(s) || HasAbility("Wither Impact")).Select(s => s.ToUpperInvariant().Replace(' ', '_') + "_SCROLL").ToHashSet();
+        if (ids.Count > 0 && combinations.FirstOrDefault(c => ids.SetEquals(c.Split(' '))) is { } found)
+            filters["AbilityScroll"] = found;
     }
 
     private static void AddEnchantments(IReadOnlyList<TooltipReader.Line> lines, IReadOnlyDictionary<string, List<string>> options,
