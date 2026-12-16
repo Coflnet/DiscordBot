@@ -33,6 +33,7 @@ public sealed class ScreenshotSearchService
     }
     private sealed record SearchItem(string Name, string Id, string Type, string? Tier);
     private sealed record FilterOption(string Name, List<string> Options);
+    private sealed record PriceCache(Dictionary<string, long> Prices, DateTime LoadedAt);
     private sealed record AuctionPage(List<Auction> Items, int TotalCount);
 
     private readonly IHttpClientFactory httpClients;
@@ -40,6 +41,9 @@ public sealed class ScreenshotSearchService
     private readonly string? settingsUrl;
     private readonly ILogger<ScreenshotSearchService> logger;
     private readonly ConcurrentDictionary<string, Rgb?[]> gemIcons = new();
+    // the api updates them every 10 minutes
+    private static readonly TimeSpan PriceCacheTime = TimeSpan.FromMinutes(10);
+    private PriceCache? priceCache;
 
     public ScreenshotSearchService(IHttpClientFactory httpClients, IConfiguration configuration, ILogger<ScreenshotSearchService> logger)
     {
@@ -77,7 +81,8 @@ public sealed class ScreenshotSearchService
             var lowballTask = GetLowball(item, TooltipFilters.Rarity(lines) ?? item.Tier, filters, userId, cancellationToken);
             var prices = await GetPrices(cancellationToken);
             var all = FilterNames.Describe(filters, prices ?? []);
-            var shown = prices == null ? all.Take(settings.MaxFilters).ToList() : FilterNames.MostValuable(all, settings.MinCraftCost, settings.MaxFilters);
+            // without prices it is not known which ones are valuable
+            var shown = prices == null ? all : FilterNames.MostValuable(all, settings.MinCraftCost, settings.MaxFilters);
             var auctions = await auctionsTask;
             var matchesShown = auctions?.TotalCount == 0 && shown.Count > 0 && shown.Count < all.Count;
             if (matchesShown)
@@ -164,9 +169,11 @@ public sealed class ScreenshotSearchService
     {
         try
         {
-            return await Get<Dictionary<string, long>>($"{apiUrl}/api/prices/neu", cancellationToken);
+            if (priceCache is not { } cached || DateTime.UtcNow - cached.LoadedAt > PriceCacheTime)
+                priceCache = cached = new(await Get<Dictionary<string, long>>($"{apiUrl}/api/prices/neu", cancellationToken), DateTime.UtcNow);
+            return cached.Prices;
         }
-        catch (HttpRequestException e)
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {
             // only decides which filters are the most valuable
             logger.LogWarning(e, "Could not load prices for the filters of a screenshot");

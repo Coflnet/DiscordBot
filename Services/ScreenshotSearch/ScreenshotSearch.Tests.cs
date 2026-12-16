@@ -417,7 +417,7 @@ public sealed class ScreenshotSearchTests
     {
         var item = ItemData.Create("HYPERION", "MYTHIC", new Dictionary<string, string>
         {
-            ["Reforge"] = "Heroic", ["Recombobulated"] = "true", ["Stars"] = "6-10", ["looting_new"] = "7", ["ManaStealEnchant"] = "3",
+            ["Reforge"] = "Heroic", ["Recombobulated"] = "true", ["Stars"] = "6-10", ["looting_new"] = "7", ["ManaStealEnchant"] = "3", ["mana_steal"] = "4", ["mana_pool"] = "5",
             ["sapphire0Gem"] = "PERFECT", ["combat0Gem"] = "FINE", ["combat0GemType"] = "JASPER", ["UnlockedSlots"] = "2", ["PerfectGemsCount"] = "1",
             ["DrillPartFuelTank"] = "PERFECTLY_CUT_FUEL_TANK", ["AbilityScroll"] = "IMPLOSION_SCROLL WITHER_SHIELD_SCROLL"
         });
@@ -425,7 +425,7 @@ public sealed class ScreenshotSearchTests
         Assert.That(JsonSerializer.Serialize(item), Is.EqualTo("""
             {"count":1,"nbt":{"minecraft:custom_name":"HYPERION","minecraft:lore":["MYTHIC"],"minecraft:custom_data":{"id":"HYPERION","modifier":"Heroic",
             "rarity_upgrades":1,"upgrade_level":6,"drill_part_fuel_tank":"perfectly_cut_fuel_tank","ability_scroll":["IMPLOSION_SCROLL","WITHER_SHIELD_SCROLL"],
-            "enchantments":{"looting_new":7,"mana_steal":3},"gems":{"SAPPHIRE_0":"PERFECT","COMBAT_0":"FINE","COMBAT_0_gem":"JASPER"}}}}
+            "enchantments":{"looting_new":7,"mana_steal":3},"attributes":{"mana_steal":4,"mana_pool":5},"gems":{"SAPPHIRE_0":"PERFECT","COMBAT_0":"FINE","COMBAT_0_gem":"JASPER"}}}}
             """.ReplaceLineEndings("")));
     }
 

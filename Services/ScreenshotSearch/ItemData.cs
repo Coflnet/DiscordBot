@@ -7,6 +7,14 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 internal static class ItemData
 {
     private const string PetPrefix = "PET_";
+    /// <summary>Old kuudra gear has these. The enchantments with the same name are the filters ending with "Enchant".</summary>
+    private static readonly HashSet<string> Attributes =
+    [
+        "arachno", "arachno_resistance", "attack_speed", "blazing", "blazing_fortune", "blazing_resistance", "breeze", "combo", "deadeye", "dominance",
+        "double_hook", "elite", "ender", "ender_resistance", "experience", "fisherman", "fishing_experience", "fishing_speed", "fortitude", "hunter",
+        "ignition", "infection", "life_recovery", "life_regeneration", "lifeline", "magic_find", "mana_pool", "mana_regeneration", "mana_steal", "mending",
+        "midas_touch", "speed", "trophy_hunter", "undead", "undead_resistance", "veteran", "vitality", "warrior"
+    ];
 
     /// <param name="tag">Internal id of the item</param>
     /// <param name="rarity">Rarity including upgrades</param>
@@ -31,6 +39,7 @@ internal static class ItemData
     {
         var data = new Dictionary<string, object> { ["id"] = tag };
         var enchantments = new Dictionary<string, int>();
+        var attributes = new Dictionary<string, int>();
         var gems = new Dictionary<string, string>();
         foreach (var (filter, value) in filters)
             if (filter == "Reforge")
@@ -46,10 +55,15 @@ internal static class ItemData
                 data[SnakeCase(filter)] = value.ToLowerInvariant();
             else if (Regex.Match(filter, @"^([a-z]+)(\d)Gem(Type)?$") is { Success: true } gem)
                 gems[$"{gem.Groups[1].Value.ToUpperInvariant()}_{gem.Groups[2].Value}{(gem.Groups[3].Success ? "_gem" : "")}"] = value;
+            // there is no price for the item if one of these is an enchantment
+            else if (Attributes.Contains(filter))
+                attributes[filter] = int.Parse(value);
             else if (char.IsLower(filter[0]) || filter.EndsWith("Enchant", StringComparison.Ordinal))
                 enchantments[SnakeCase(Regex.Replace(filter, "Enchant$", ""))] = int.Parse(value);
         if (enchantments.Count > 0)
             data["enchantments"] = enchantments;
+        if (attributes.Count > 0)
+            data["attributes"] = attributes;
         if (gems.Count > 0)
             data["gems"] = gems;
         return data;
