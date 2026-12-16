@@ -91,7 +91,7 @@ public sealed class ScreenshotSearchService
             var filters = TooltipFilters.Create(item, title, lines, slots, StarReader.Read(run, image), options);
             await AddSkin(title, lines, options, filters, cancellationToken);
             var auctionsTask = FindAuctions(item.Tag, filters, cancellationToken);
-            var lowballTask = GetLowball(item, TooltipFilters.Rarity(lines) ?? item.Tier, filters,
+            var lowballTask = GetLowball(item, TooltipFilters.Rarity(title, lines) ?? item.Tier, filters,
                 TooltipFilters.UnlockedSlots(item, slots), userId, cancellationToken);
             var prices = await GetPrices(cancellationToken);
             var all = FilterNames.Describe(filters, prices ?? []);

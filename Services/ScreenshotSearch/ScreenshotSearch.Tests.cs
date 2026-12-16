@@ -165,6 +165,20 @@ public sealed class ScreenshotSearchTests
         => Assert.That(Filters("Jasper Drill X", "EPIC", "", DrillOptions, [], Line("EPIC DRILL")), Is.Empty);
 
     [Test]
+    public void NameHasTheColorOfTheRarity()
+    {
+        Rgb pink = new(255, 85, 255), purple = new(170, 0, 170);
+        Dictionary<string, string> Read(string title, string tier, Rgb color)
+            => Filters(title, tier, "", DrillOptions, [], Line((title[..(title.LastIndexOf(']') + 1)], White), (title[(title.LastIndexOf(']') + 1)..], color)));
+
+        Assert.That(Read("Crown of Avarice", "LEGENDARY", pink), Is.EquivalentTo(new Dictionary<string, string> { ["Recombobulated"] = "true" }));
+        Assert.That(Read("Crown of Avarice", "LEGENDARY", Gold), Is.Empty);
+        Assert.That(Read("Titanium Drill", "EPIC", purple), Is.Empty);
+        Assert.That(Read("Undead Sword", "COMMON", White), Is.Empty);
+        Assert.That(Read("[Lvl 100] Griffin", "", Gold), Is.EquivalentTo(new Dictionary<string, string> { ["Rarity"] = "LEGENDARY" }));
+    }
+
+    [Test]
     public void ReadsSeveralEnchantmentsPerLineAndParts()
     {
         var filters = Filters("Jasper Drill X", "EPIC", "", DrillOptions, [],

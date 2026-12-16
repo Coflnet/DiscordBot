@@ -96,11 +96,26 @@ internal static class TooltipFilters
         .FirstOrDefault(r => Regex.IsMatch(run.Text, $"^({Scrambled} )?({ShinyPrefix})?{r}( |$)", RegexOptions.CultureInvariant));
 
     // "LEGENDARY DRILL", the mod has the type in an own tag
-    private static (TooltipReader.Run run, string? rarity) FindRarity(IReadOnlyList<TooltipReader.Line> lines)
+    private static (TooltipReader.Run? run, string? rarity) FindRarity(IReadOnlyList<TooltipReader.Line> lines)
         => lines.SelectMany(l => l.Runs).Select(run => (run, rarity: RarityOf(run))).LastOrDefault(r => r.rarity != null);
 
     /// <returns>The rarity including upgrades, null if it is not on the image</returns>
-    internal static string? Rarity(IReadOnlyList<TooltipReader.Line> lines) => FindRarity(lines).rarity;
+    internal static string? Rarity(string title, IReadOnlyList<TooltipReader.Line> lines)
+    {
+        if (FindRarity(lines).rarity is { } rarity)
+            return rarity;
+        // the end of long tooltips is often cut off, the name has the color of the rarity. The level of pets is grey
+        var run = lines.SelectMany(l => l.Runs).FirstOrDefault(r => r.Text.EndsWith(title, StringComparison.Ordinal));
+        var color = run?.Colors.ElementAtOrDefault(run.Text.Length - title.Length + (ParsePet(title) == null ? 0 : title.LastIndexOf(']') + 2)) ?? default;
+        return GemReader.Quality(color) switch
+        {
+            "FLAWED" => "UNCOMMON",
+            "FINE" => "RARE",
+            "FLAWLESS" => color.R >= 230 ? "MYTHIC" : "EPIC",
+            "PERFECT" => "LEGENDARY",
+            _ => color.Saturation > 0.5 && color.Hue is > 170 and < 190 ? "DIVINE" : null
+        };
+    }
 
     internal static (string Name, int Level)? ParsePet(string name)
         => PetName.Match(name) is { Success: true } match ? (match.Groups[2].Value, int.Parse(match.Groups[1].Value)) : null;
@@ -150,13 +165,13 @@ internal static class TooltipFilters
     private static void AddRarity(TooltipItem item, string title, IReadOnlyList<TooltipReader.Line> lines,
         IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
     {
-        var found = FindRarity(lines);
+        var rarity = Rarity(title, lines);
         if (ParsePet(title) is { } pet)
         {
             if (options.ContainsKey("PetLevel"))
                 filters["PetLevel"] = pet.Level.ToString();
-            if (found.rarity != null && options.TryGetValue("Rarity", out var rarities) && rarities.Contains(found.rarity))
-                filters["Rarity"] = found.rarity;
+            if (rarity != null && options.TryGetValue("Rarity", out var rarities) && rarities.Contains(rarity))
+                filters["Rarity"] = rarity;
             const string heldItem = "Held Item: ";
             if (options.TryGetValue("PetItem", out var petItems)
                 && lines.SelectMany(l => l.Runs).FirstOrDefault(r => r.Text.StartsWith(heldItem, StringComparison.Ordinal)) is { } held
@@ -164,14 +179,15 @@ internal static class TooltipFilters
                 filters["PetItem"] = petItem;
             return;
         }
-        if (found.rarity == null || !options.ContainsKey("Recombobulated"))
+        if (rarity == null || !options.ContainsKey("Recombobulated"))
             return;
         // recombobulated items have scrambled letters or sparkles around the rarity, which is one higher than normal
         var normal = Array.IndexOf(Rarities, item.Tier?.Replace('_', ' '));
-        var isScrambled = found.run.Decorated || Regex.IsMatch(found.run.Text, $"^{Scrambled} ({ShinyPrefix})?{found.rarity} ")
-            || found.run.Symbol != null && Regex.IsMatch(found.run.Text, $" {Scrambled}$");
+        var run = FindRarity(lines).run;
+        var isScrambled = run != null && (run.Decorated || Regex.IsMatch(run.Text, $"^{Scrambled} ({ShinyPrefix})?{rarity} ")
+            || run.Symbol != null && Regex.IsMatch(run.Text, $" {Scrambled}$"));
         // pulse rings get a higher rarity by charging them
-        if (isScrambled || normal >= 0 && !options.ContainsKey("ThunderCharge") && Array.IndexOf(Rarities, found.rarity) == normal + 1)
+        if (isScrambled || normal >= 0 && !options.ContainsKey("ThunderCharge") && Array.IndexOf(Rarities, rarity) == normal + 1)
             filters["Recombobulated"] = "true";
     }
 
