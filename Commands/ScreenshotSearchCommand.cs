@@ -87,7 +87,7 @@ public class ScreenshotSearchCommand : InteractionModuleBase
             await persistence.SaveDiscordAccountInfo(account);
         }
         await FollowupAsync($"Screenshot searches show up to **{settings.MaxFilters}** filters that add more than "
-            + $"**{settings.MinCraftCost.ToString("N0", CultureInfo.InvariantCulture)}** coins.", ephemeral: true);
+            + $"**{settings.MinCraftCost.ToString("N0", CultureInfo.InvariantCulture)}** coins. Filters without a known price, like stars, always count.", ephemeral: true);
     }
 
     internal static string? FindImage(IMessage message)
@@ -101,10 +101,11 @@ public class ScreenshotSearchCommand : InteractionModuleBase
                 [$"-# {(result.Shown.Count > 0 ? "and " : "")}{result.HiddenCount} less valuable, the search in the title includes them too"]));
         var lowball = result.Lowball != null ? Describe(result.Lowball) + "\n\n"
             : result.Filters.GetValueOrDefault("Stars") == StarReader.UnknownMasterStars
-                ? "No lowball price, the number of master stars is too small to read. A screenshot with GUI scale 2 or higher helps.\n\n" : "";
+                ? "No lowball price, the master star number could not be read. Try a screenshot with GUI scale 2 or higher.\n\n" : "";
         var auctions = result.TotalCount switch
         {
             null => "The auctions could not be loaded, the link still works.",
+            0 when result.Filters.Count == 0 => "There is no active auction for this item.",
             0 => "No active auction matches all filters, remove some of them on the website.",
             var count => (result.MatchesShown ? $"No active auction matches all filters, **{count}** match" + (count == 1 ? "es" : "") + " the filters above" : $"**{count}** active")
                 + ", the cheapest:\n" + string.Join('\n', result.Cheapest.Select(a =>

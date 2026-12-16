@@ -621,11 +621,20 @@ public sealed class ScreenshotSearchTests
     }
 
     [Test]
+    public void ReplyDoesNotMentionFiltersIfThereAreNone()
+    {
+        var result = new ScreenshotSearchResult("", new("Rift Prism", "RIFT_PRISM", null, ""), new Dictionary<string, string>(), [], 0, 0, []);
+
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description,
+            Is.EqualTo("No filters found, searching for all of them.\n\nThere is no active auction for this item."));
+    }
+
+    [Test]
     public void ReplyTellsWhyThereIsNoLowball()
     {
         var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), new Dictionary<string, string> { ["Stars"] = "6-10" }, [], 0, 0, []);
 
-        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("No lowball price, the number of master stars"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("No lowball price, the master star number could not be read."));
     }
 
     [Test]
