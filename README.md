@@ -119,6 +119,15 @@ Other reports go to `Ekwav` for triage. A maintainer can assign the agent on Git
 If assignment or board placement fails, use the issue link in the confirmation to finish
 that step on GitHub. Running `/issue` again would create a duplicate.
 
+## Search with a screenshot
+
+Right click a message with a screenshot of an item, then Apps > `Search item on auctions`. The bot reads the
+item, reforge, enchantments, gemstones, drill parts and pet details and links the matching auction search.
+It needs premium or higher and works with the normal tooltip and the Iconographic mod.
+
+Users can only add the command to their account, and use it in other servers and direct messages, if
+**User Install** is enabled for the application in the Discord developer portal (Installation).
+
 ## Moderation message retention
 
 Messages of channels that @everyone can see (for voice and stage chat: view and connect) in the

@@ -28,6 +28,7 @@ builder.Services.AddSingleton<DiscordHandler>();
 builder.Services.AddHostedService(di=> di.GetRequiredService<DiscordHandler>());
 builder.Services.AddSingleton<IssueEvidenceService>();
 builder.Services.AddSingleton<IssueDraftService>();
+builder.Services.AddSingleton<Coflnet.DiscordBot.ScreenshotSearch.ScreenshotSearchService>();
 builder.Services.AddHttpClient<CreatorOnboardingClient>();
 builder.Services.AddHttpClient<RewardLedgerClient>();
 builder.Services.AddHttpClient("discord-evidence-images")
