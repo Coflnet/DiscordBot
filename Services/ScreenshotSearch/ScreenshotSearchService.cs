@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using StbImageSharp;
 
 namespace Coflnet.DiscordBot.ScreenshotSearch;
@@ -32,6 +34,10 @@ public sealed class ScreenshotSearchService
         internal long Price => Math.Max(StartingBid, HighestBidAmount);
     }
     private sealed record SearchItem(string Name, string Id, string Type, string? Tier);
+    private sealed record ItemDefinitions(List<ItemDefinition> Items);
+    private sealed record ItemDefinition(string Id, [property: JsonPropertyName("gemstone_slots")] List<SlotDefinition>? GemstoneSlots);
+    private sealed record SlotDefinition([property: JsonPropertyName("slot_type")] string SlotType, List<object>? Costs);
+    private sealed record SlotCache(Dictionary<string, List<ItemSlot>> Slots, DateTime LoadedAt);
     private sealed record FilterOption(string Name, List<string> Options);
     private sealed record PriceCache(Dictionary<string, long> Prices, DateTime LoadedAt);
     private sealed record AuctionPage(List<Auction> Items, int TotalCount);
@@ -44,6 +50,10 @@ public sealed class ScreenshotSearchService
     // the api updates them every 10 minutes
     private static readonly TimeSpan PriceCacheTime = TimeSpan.FromMinutes(10);
     private PriceCache? priceCache;
+    // only changes with game updates
+    private const string ItemDefinitionsUrl = "https://api.hypixel.net/v2/resources/skyblock/items";
+    private static readonly TimeSpan SlotCacheTime = TimeSpan.FromDays(1);
+    private SlotCache? slotCache;
 
     public ScreenshotSearchService(IHttpClientFactory httpClients, IConfiguration configuration, ILogger<ScreenshotSearchService> logger)
     {
@@ -70,15 +80,19 @@ public sealed class ScreenshotSearchService
 
         foreach (var (title, run) in TooltipFilters.NameCandidates(lines))
         {
-            var item = await FindItem(title, cancellationToken);
+            var item = await FindItem(title, TooltipFilters.IsFragged(run), cancellationToken);
             if (item == null)
                 continue;
             var options = (await Get<List<FilterOption>>($"{apiUrl}/api/filter/options?itemTag={Uri.EscapeDataString(item.Tag)}", cancellationToken))
                 .ToDictionary(o => o.Name, o => o.Options);
             var slots = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, cancellationToken));
+            if (slots.Count > 0)
+                item = item with { Slots = await GetSlots(item.Tag, cancellationToken) };
             var filters = TooltipFilters.Create(item, title, lines, slots, StarReader.Read(run, image), options);
+            await AddSkin(title, lines, options, filters, cancellationToken);
             var auctionsTask = FindAuctions(item.Tag, filters, cancellationToken);
-            var lowballTask = GetLowball(item, TooltipFilters.Rarity(lines) ?? item.Tier, filters, userId, cancellationToken);
+            var lowballTask = GetLowball(item, TooltipFilters.Rarity(lines) ?? item.Tier, filters,
+                TooltipFilters.UnlockedSlots(item, slots), userId, cancellationToken);
             var prices = await GetPrices(cancellationToken);
             var all = FilterNames.Describe(filters, prices ?? []);
             // without prices it is not known which ones are valuable
@@ -92,9 +106,9 @@ public sealed class ScreenshotSearchService
         return null;
     }
 
-    private async Task<TooltipItem?> FindItem(string title, CancellationToken cancellationToken)
+    private async Task<TooltipItem?> FindItem(string title, bool isFragged, CancellationToken cancellationToken)
     {
-        var name = TooltipFilters.ParsePet(title) is { } pet ? pet.Name + " Pet" : title;
+        var name = TooltipFilters.ParsePet(title) is { } pet ? pet.Name + " Pet" : Regex.Replace(title, @" \(.*\)$", "");
         var words = name.Split(' ');
         // the search does not know reforges, so the first words are left out until there is a match
         for (var skip = 0; skip <= Math.Min(MaxReforgeWords, words.Length - 1); skip++)
@@ -102,18 +116,69 @@ public sealed class ScreenshotSearchService
             var text = string.Join(' ', words[skip..]);
             if (text.Length < 3)
                 break;
-            var results = await Get<List<SearchItem>>($"{apiUrl}/api/item/search/{Uri.EscapeDataString(text)}", cancellationToken);
-            var candidates = results.Where(r => r.Type == "item")
-                .Select(r => r with { Name = r.Name.Replace(" - bazaar", "").Replace(" - not on ah", "") })
+            var results = (await SearchItems(text, cancellationToken)).ToList();
+            var candidates = results
                 .Select(r => (Item: r, Words: r.Name.Split(' ').Length)).Where(c => c.Words <= words.Length - skip)
                 .Where(c => TextMatch.Similarity(string.Join(' ', words[^c.Words..]), c.Item.Name) >= 0.85)
                 // "Strong Dragon Helmet" is an item itself, so prefer the one covering most of the name
                 .OrderByDescending(c => c.Words).ToList();
-            if (candidates.Count > 0)
-                return new(candidates[0].Item.Name, candidates[0].Item.Id, candidates[0].Item.Tier,
-                    string.Join(' ', words[..^candidates[0].Words]));
+            if (candidates.Count == 0)
+                continue;
+            var (item, count) = candidates[0];
+            if (isFragged)
+                item = results.Find(r => r.Id == "STARRED_" + item.Id) ?? item;
+            return new(item.Name, item.Id, item.Tier, string.Join(' ', words[..^count]));
         }
         return null;
+    }
+
+    private async Task<IEnumerable<SearchItem>> SearchItems(string text, CancellationToken cancellationToken)
+        => (await Get<List<SearchItem>>($"{apiUrl}/api/item/search/{Uri.EscapeDataString(text)}", cancellationToken)).Where(r => r.Type == "item")
+            .Select(r => r with { Name = r.Name.Replace(" - bazaar", "").Replace(" - not on ah", "") });
+
+    /// <summary>The tooltip only has the name of the skin, the filter needs its id</summary>
+    private async Task AddSkin(string title, List<TooltipReader.Line> lines, Dictionary<string, List<string>> options,
+        Dictionary<string, string> filters, CancellationToken cancellationToken)
+    {
+        // "Combat Pet, Void Conqueror Skin" or "Celestial Necron's Helmet Skin"
+        var pet = TooltipFilters.ParsePet(title)?.Name;
+        var filter = pet == null ? "Skin" : "PetSkin";
+        var line = lines.SelectMany(l => l.Runs).Select(r => Regex.Match(r.Text, pet == null ? "^(.+) Skin$" : "^[A-Za-z]+ [A-Za-z]+, (.+) Skin$"))
+            .FirstOrDefault(m => m.Success);
+        if (line == null || !options.ContainsKey(filter))
+            return;
+        const string petPrefix = "PET_SKIN_";
+        var name = $"{line.Groups[1].Value}{(pet == null ? "" : " " + pet)} Skin";
+        filters[filter] = "Any";
+        try
+        {
+            var found = TextMatch.Best(name, (await SearchItems(name, cancellationToken)).Where(i => pet == null || i.Id.StartsWith(petPrefix, StringComparison.Ordinal)), i => i.Name);
+            if (found != null)
+                filters[filter] = pet == null ? found.Id : found.Id[petPrefix.Length..];
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(e, "Could not find the skin {name}", name);
+        }
+    }
+
+    /// <returns>Empty if the item has none or they could not be loaded</returns>
+    private async Task<IReadOnlyList<ItemSlot>> GetSlots(string tag, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (slotCache is not { } cached || DateTime.UtcNow - cached.LoadedAt > SlotCacheTime)
+                slotCache = cached = new((await Get<ItemDefinitions>(ItemDefinitionsUrl, cancellationToken)).Items.Where(i => i.GemstoneSlots != null)
+                    .ToDictionary(i => i.Id, i => i.GemstoneSlots!.Select((slot, index) => new ItemSlot(
+                        $"{slot.SlotType}_{i.GemstoneSlots!.Take(index).Count(s => s.SlotType == slot.SlotType)}", slot.Costs?.Count > 0)).ToList()), DateTime.UtcNow);
+            return cached.Slots.GetValueOrDefault(tag) ?? [];
+        }
+        // the slots are guessed from the filters instead
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(e, "Could not load the gemstone slots");
+            return [];
+        }
     }
 
     private async Task<AuctionPage?> FindAuctions(string tag, IEnumerable<KeyValuePair<string, string>> filters, CancellationToken cancellationToken)
@@ -130,13 +195,17 @@ public sealed class ScreenshotSearchService
         }
     }
 
-    private async Task<Lowball?> GetLowball(TooltipItem item, string? rarity, Dictionary<string, string> filters, string userId, CancellationToken cancellationToken)
+    private async Task<Lowball?> GetLowball(TooltipItem item, string? rarity, Dictionary<string, string> filters,
+        IReadOnlyList<string>? unlockedSlots, string userId, CancellationToken cancellationToken)
     {
+        // each of them can double the price
+        if (filters.GetValueOrDefault("Stars") == StarReader.UnknownMasterStars)
+            return null;
         try
         {
             var settingsTask = GetLowballSettings(userId, cancellationToken);
             var response = await httpClients.CreateClient(HttpClientName).PostAsJsonAsync($"{apiUrl}/api/price/nbt",
-                new { jsonNbt = new { slots = new[] { ItemData.Create(item.Tag, rarity, filters) } } }, cancellationToken);
+                new { jsonNbt = new { slots = new[] { ItemData.Create(item.Tag, rarity, filters, unlockedSlots) } } }, cancellationToken);
             var settings = await settingsTask;
             var price = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<List<PriceEstimate?>>(cancellationToken))?.FirstOrDefault();
             return price == null ? null : Lowball.Create(price, settings ?? new(), settings != null);

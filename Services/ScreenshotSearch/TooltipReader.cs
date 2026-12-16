@@ -12,6 +12,10 @@ internal static class TooltipReader
         internal bool Decorated { get; init; }
         /// <summary>Columns each character of the text covers, empty for spaces</summary>
         internal required IReadOnlyList<(int Start, int End)> Columns { get; init; }
+        /// <summary>Color of each character, upgrades are only told apart by the color of the number</summary>
+        internal IReadOnlyList<Rgb> Colors { get; init; } = [];
+        /// <summary>Color of the symbol directly before the text, if there is one</summary>
+        internal Rgb? Symbol { get; init; }
     }
 
     internal sealed record Line(IReadOnlyList<Run> Runs)
@@ -34,13 +38,13 @@ internal static class TooltipReader
     {
         var runs = new List<Run>();
         ReadAll(image, runs);
-        var lines = SelectBest(runs);
+        var lines = SelectBest(runs, image);
         if (lines.SelectMany(l => l.Runs).Any(r => TooltipFilters.RarityOf(r) != null))
             return lines;
         // the rarity of recombobulated items can be shifted by a part of a game pixel
         ReadAll(image.Shifted(1 / 3d), runs);
         ReadAll(image.Shifted(2 / 3d), runs);
-        return SelectBest(runs);
+        return SelectBest(runs, image);
     }
 
     private static void ReadAll(TooltipImage image, List<Run> runs)
@@ -57,7 +61,7 @@ internal static class TooltipReader
         }
     }
 
-    private static List<Line> SelectBest(List<Run> runs)
+    private static List<Line> SelectBest(List<Run> runs, TooltipImage image)
     {
         // the same text is found with several limits and slightly shifted, the best reading wins
         var accepted = new List<Run>();
@@ -70,7 +74,26 @@ internal static class TooltipReader
                 accepted.Add(run);
 
         return accepted.GroupBy(r => (r.Y, r.Height)).OrderBy(g => g.Key.Y)
-            .Select(g => new Line(g.OrderBy(r => r.X).ToList())).ToList();
+            .Select(g => new Line(g.OrderBy(r => r.X).Select(r => AddColors(r, image)).ToList())).ToList();
+    }
+
+    private static Run AddColors(Run run, TooltipImage image)
+    {
+        Rgb Brightest(int from, int to) => Enumerable.Range(run.Y, run.Height - 1).SelectMany(y => Enumerable.Range(from, to - from).Select(x => image[x, y]))
+            .DefaultIfEmpty().MaxBy(c => c.Max);
+        bool IsEmpty(int x) => Brightest(x, x + 1).Max < 150;
+        var end = run.X;
+        while (end > 0 && run.X - end < MaxGap && IsEmpty(end - 1))
+            end--;
+        var start = end;
+        while (start > 0 && end - start <= MaxGap && !IsEmpty(start - 1))
+            start--;
+        return run with
+        {
+            Colors = run.Columns.Select(c => Brightest(c.Start, c.End)).ToList(),
+            // the side of a frame is thinner
+            Symbol = end - start is > 2 and <= MaxGap ? Brightest(start, end) : null
+        };
     }
 
     private static bool Overlaps(Run a, Run b)

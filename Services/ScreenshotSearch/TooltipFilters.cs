@@ -6,7 +6,15 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 /// <param name="Tag">Internal id of the item</param>
 /// <param name="Tier">Rarity of the item without upgrades, can be unknown</param>
 /// <param name="Prefix">Words in front of the name on the tooltip, usually the reforge</param>
-internal sealed record TooltipItem(string Name, string Tag, string? Tier, string Prefix);
+internal sealed record TooltipItem(string Name, string Tag, string? Tier, string Prefix)
+{
+    /// <summary>Gemstone slots in the order of the tooltip, empty if they are not known</summary>
+    internal IReadOnlyList<ItemSlot> Slots { get; init; } = [];
+}
+
+/// <param name="Name">Like "JASPER_0", "COMBAT_1"</param>
+/// <param name="IsLocked">If it has to be unlocked before a gemstone can be applied</param>
+internal sealed record ItemSlot(string Name, bool IsLocked);
 
 /// <summary>Translates what is written on a tooltip into filters of the auction search</summary>
 internal static class TooltipFilters
@@ -14,24 +22,36 @@ internal static class TooltipFilters
     private static readonly string[] Rarities =
         ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "DIVINE", "SPECIAL", "VERY SPECIAL", "ULTIMATE"];
     private static readonly string[] Romans = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
-    private static readonly Regex PetName = new(@"^\[Lvl (\d{1,3})\] (.+)$", RegexOptions.CultureInvariant);
-    private static readonly string[] PartFilters = ["DrillPartFuelTank", "DrillPartEngine", "DrillPartUpgradeModule"];
+    /// <summary>Some pets have a counter between the level and the name: "[Lvl 100] [10.4k] Ender Dragon"</summary>
+    private static readonly Regex PetName = new(@"^\[Lvl (\d{1,3})\] (?:\[[^\]]*\] )?(.+)$", RegexOptions.CultureInvariant);
+    private static readonly string[] PartFilters = ["DrillPartFuelTank", "DrillPartEngine", "DrillPartUpgradeModule", "RodHook", "RodLine", "RodSinker"];
+    internal const string ShinyPrefix = "SHINY ";
+    /// <summary>The random characters around the rarity of recombobulated items can look like a letter</summary>
+    private const string Scrambled = @"\S{1,2}";
     /// <summary>Slots that accept several types of gems, these have an additional filter for the type</summary>
     private static readonly string[] SharedSlots = ["combat", "offensive", "defensive", "mining", "chisel", "universal"];
 
-    /// <summary>Enchantments that got a new name while the data kept the old one</summary>
+    /// <summary>Enchantments and attributes that got a new name while the data kept the old one</summary>
     private static readonly Dictionary<string, string> RenamedEnchantments = new()
     {
         ["aiming"] = "Dragon Tracer",
+        ["arachno"] = "Arthropod Ruler",
+        ["arachno_resistance"] = "Arthropod Resistance",
         ["arcane"] = "Woodsplitter",
+        ["double_hook"] = "Crimson Hook",
         ["dragon_hunter"] = "Gravity",
         ["ferocious_mana"] = "Vivacious Vitality",
+        ["fishing_experience"] = "Sea Wisdom",
         ["hardened_mana"] = "Hardened Vitality",
+        ["life_regeneration"] = "Help From Above",
         ["magmarizer"] = "Pyroclasm",
         ["mana_vampire"] = "Vampiric Vitality",
+        ["mending"] = "Vitality",
         ["strong_mana"] = "Strong Vitality",
         ["syphon"] = "Drain",
-        ["turbo_coco"] = "Turbo Cocoa"
+        ["turbo_cactus"] = "Turbo Cacti",
+        ["turbo_coco"] = "Turbo Cocoa",
+        ["undead"] = "Undead Ruler"
     };
 
     /// <summary>Lines that could be the name of the item, the most likely first</summary>
@@ -46,15 +66,22 @@ internal static class TooltipFilters
             .Where(t => t.Name.Count(char.IsLetter) >= 4 && !t.Name.Contains(':')).DistinctBy(t => t.Name).Take(5);
     }
 
+    /// <summary>Items upgraded with fragments are an own item, they only have an additional symbol in the color of the name in front of it</summary>
+    internal static bool IsFragged(TooltipReader.Run title)
+    {
+        var first = title.Text.TakeWhile(c => !char.IsLetter(c)).Count();
+        return title.Symbol is { } symbol && first < title.Colors.Count && GemReader.ColorDistance(symbol, title.Colors[first]) < 40;
+    }
+
     private static TooltipReader.Run? FindTitle(TooltipReader.Run rarity, List<TooltipReader.Run> runs)
     {
         // the mod shows the rarity directly below the name
         if (rarity.Height != PixelFont.Default.Height)
             return runs.Where(r => r.Y < rarity.Y && r.Y > rarity.Y - 20 && r.X < rarity.End + 80 && r.End > rarity.X - 80).MaxBy(r => r.Score);
         // it is in the last line otherwise, all lines start at the same column with at most two empty ones between.
-        // The rarity of a recombobulated item starts after a symbol.
+        // The rarity of a recombobulated item and requirements start after a symbol.
         TooltipReader.Run title = rarity;
-        foreach (var run in runs.Where(r => r.Y < rarity.Y && r.X <= rarity.X + 1 && r.X >= rarity.X - 12).OrderByDescending(r => r.Y))
+        foreach (var run in runs.Where(r => r.Y < rarity.Y && Math.Abs(r.X - rarity.X) <= 12).OrderByDescending(r => r.Y))
             if (title.Y - run.Y <= 32)
                 title = run;
             else
@@ -64,7 +91,7 @@ internal static class TooltipFilters
 
     /// <returns>The rarity the text starts with, null if it is something else</returns>
     internal static string? RarityOf(TooltipReader.Run run) => Rarities.OrderByDescending(r => r.Length)
-        .FirstOrDefault(r => run.Text == r || run.Text.StartsWith(r + " ", StringComparison.Ordinal));
+        .FirstOrDefault(r => Regex.IsMatch(run.Text, $"^({Scrambled} )?({ShinyPrefix})?{r}( |$)", RegexOptions.CultureInvariant));
 
     // "LEGENDARY DRILL", the mod has the type in an own tag
     private static (TooltipReader.Run run, string? rarity) FindRarity(IReadOnlyList<TooltipReader.Line> lines)
@@ -92,8 +119,9 @@ internal static class TooltipFilters
             filters["Stars"] = stars;
         AddAbilityScrolls(lines, options, filters);
         AddEnchantments(lines, options, filters);
-        AddGems(slots.Gems, options, filters);
-        AddUnlockedSlots(slots, options, filters);
+        UpgradeReader.Add(title, lines, options, filters);
+        AddGems(item, slots, options, filters);
+        AddUnlockedSlots(item, slots, options, filters);
         foreach (var part in PartFilters.Where(options.ContainsKey))
             if (lines.SelectMany(l => l.Runs).Select(r => FindPart(r.Text, options[part])).FirstOrDefault(p => p != null) is { } found)
                 filters[part] = found;
@@ -102,10 +130,20 @@ internal static class TooltipFilters
 
     private static void AddReforge(TooltipItem item, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
     {
-        if (item.Prefix.Length > 0 && options.TryGetValue("Reforge", out var reforges)
-            && TextMatch.Best(item.Prefix, reforges.Where(r => r is not ("Any" or "None")), r => r) is { } reforge)
+        var prefix = Regex.Replace(item.Prefix, "^Shiny ?", "");
+        if (prefix.Length > 0 && options.TryGetValue("Reforge", out var reforges)
+            && TextMatch.Best(prefix, reforges.Where(r => r is not ("Any" or "None")), ReforgeName) is { } reforge)
             filters["Reforge"] = reforge;
     }
+
+    internal static string ReforgeName(string reforge) => reforge switch
+    {
+        "aote_stone" => "Warped",
+        "warped" => "Hyper",
+        "coldfusion" => "Coldfused",
+        // "odd_sword", "rich_bow", "jerry_stone"
+        _ => Regex.Replace(reforge, "_(sword|bow|stone)$", "")
+    };
 
     private static void AddRarity(TooltipItem item, string title, IReadOnlyList<TooltipReader.Line> lines,
         IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
@@ -120,7 +158,7 @@ internal static class TooltipFilters
             const string heldItem = "Held Item: ";
             if (options.TryGetValue("PetItem", out var petItems)
                 && lines.SelectMany(l => l.Runs).FirstOrDefault(r => r.Text.StartsWith(heldItem, StringComparison.Ordinal)) is { } held
-                && TextMatch.Best(held.Text[heldItem.Length..], petItems, i => i.Replace("PET_ITEM_", "")) is { } petItem)
+                && FindPetItem(held.Text[heldItem.Length..], held.Colors.ElementAtOrDefault(heldItem.Length), petItems) is { } petItem)
                 filters["PetItem"] = petItem;
             return;
         }
@@ -128,8 +166,21 @@ internal static class TooltipFilters
             return;
         // recombobulated items have scrambled letters or sparkles around the rarity, which is one higher than normal
         var normal = Array.IndexOf(Rarities, item.Tier?.Replace('_', ' '));
-        if (found.run.Decorated || normal >= 0 && Array.IndexOf(Rarities, found.rarity) == normal + 1)
+        var isScrambled = found.run.Decorated || Regex.IsMatch(found.run.Text, $"^{Scrambled} ({ShinyPrefix})?{found.rarity} ")
+            || found.run.Symbol != null && Regex.IsMatch(found.run.Text, $" {Scrambled}$");
+        // pulse rings get a higher rarity by charging them
+        if (isScrambled || normal >= 0 && !options.ContainsKey("ThunderCharge") && Array.IndexOf(Rarities, found.rarity) == normal + 1)
             filters["Recombobulated"] = "true";
+    }
+
+    private static string? FindPetItem(string name, Rgb color, List<string> petItems)
+    {
+        // "Rare Combat Growth Boost" or a blue "Combat Exp Boost" is PET_ITEM_COMBAT_SKILL_BOOST_RARE
+        var rarity = GemReader.Quality(color) switch { "ROUGH" => "Common", "FLAWED" => "Uncommon", "FINE" => "Rare", "FLAWLESS" => "Epic", _ => "" };
+        var boost = Regex.Match(name, "^(?:(Common|Uncommon|Rare|Epic) )?(Combat|Farming|Fishing|Foraging|Mining) (?:Exp|Growth) Boost$");
+        if (boost.Success)
+            return TextMatch.Best($"{boost.Groups[2].Value} Skill Boost {(boost.Groups[1].Success ? boost.Groups[1].Value : rarity)}", petItems, i => i.Replace("PET_ITEM_", ""), 1);
+        return TextMatch.Best(name, petItems, i => Regex.Replace(i, "^PET_ITEM_|_(COMMON|UNCOMMON)$", ""));
     }
 
     private static void AddAbilityScrolls(IReadOnlyList<TooltipReader.Line> lines, IReadOnlyDictionary<string, List<string>> options,
@@ -141,6 +192,8 @@ internal static class TooltipFilters
         bool HasAbility(string name) => lines.SelectMany(l => l.Runs).Any(r => r.Text.Contains("Ability: " + name, StringComparison.Ordinal));
         // all of them together become a new ability
         var ids = scrolls.Where(s => HasAbility(s) || HasAbility("Wither Impact")).Select(s => s.ToUpperInvariant().Replace(' ', '_') + "_SCROLL").ToHashSet();
+        if (lines.SelectMany(l => l.Runs).Any(r => r.Text.Contains("abilities of a Frog", StringComparison.Ordinal)))
+            ids.Add("FROGS_SPIRIT_SCROLL");
         if (ids.Count > 0 && combinations.FirstOrDefault(c => ids.SetEquals(c.Split(' '))) is { } found)
             filters["AbilityScroll"] = found;
     }
@@ -149,9 +202,10 @@ internal static class TooltipFilters
         Dictionary<string, string> filters)
     {
         var enchantments = options.Where(o => IsEnchantment(o.Key, o.Value)).SelectMany(o => EnchantmentNames(o.Key).Select(name => (o.Key, Name: name)))
-            // several filters can have the same name, "experience" is an attribute and "looting" is no longer in use
+            // several filters can have the same name, "experience" is an attribute, "looting" and "vitality" are no longer in use
             .GroupBy(e => TextMatch.Normalize(e.Name)).Select(g => new EnchantmentName(g.Key,
-                g.OrderByDescending(e => e.Key.EndsWith("Enchant", StringComparison.Ordinal)).ThenByDescending(e => e.Key.EndsWith("_new", StringComparison.Ordinal)).First().Key))
+                g.OrderByDescending(e => e.Key.EndsWith("Enchant", StringComparison.Ordinal))
+                    .ThenByDescending(e => e.Key.EndsWith("_new", StringComparison.Ordinal)).ThenByDescending(e => RenamedEnchantments.ContainsKey(e.Key)).First().Key))
             .ToList();
         foreach (var line in lines)
         {
@@ -210,11 +264,16 @@ internal static class TooltipFilters
         return (renamed ?? Regex.Replace(Regex.Replace(filter, "Enchant$", ""), "(?<=[a-z])(?=[A-Z])", "_")).ToUpperInvariant();
     }
 
-    private static void AddGems(IReadOnlyList<Gem> gems, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
+    private static void AddGems(TooltipItem item, GemSlots slots, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
     {
+        var gems = slots.Gems.ToList();
         var withoutSlot = new List<Gem>();
-        foreach (var gem in gems)
+        foreach (var (gem, index) in slots.All.Select((s, i) => (s.Gem, i)))
         {
+            if (gem == null)
+                continue;
+            if (item.Slots.Count == slots.Count && AddKnownSlot(gem, item.Slots[index].Name, options, filters))
+                continue;
             var slot = gem.Type == null ? null : FindSlot(gem.Type, options, filters);
             if (slot == null)
             {
@@ -231,17 +290,45 @@ internal static class TooltipFilters
                 filters[filter] = gems.Count(g => g.Quality == quality).ToString();
     }
 
-    private static void AddUnlockedSlots(GemSlots slots, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
+    private static bool AddKnownSlot(Gem gem, string name, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
+    {
+        var slot = name.ToLowerInvariant().Replace("_", "");
+        var isShared = options.TryGetValue(slot + "GemType", out var types);
+        // some items got other slots and kept the old gemstones
+        if (!options.ContainsKey(slot + "Gem") || filters.ContainsKey(slot + "Gem") || !isShared && gem.Type != name.Split('_')[0])
+            return false;
+        filters[slot + "Gem"] = gem.Quality;
+        if (isShared && gem.Type != null && types!.Contains(gem.Type))
+            filters[slot + "GemType"] = gem.Type;
+        return true;
+    }
+
+    /// <returns>Names of all slots that were unlocked, null if they are not known</returns>
+    internal static List<string>? UnlockedSlots(TooltipItem item, GemSlots slots)
+        => item.Slots.Count != slots.Count ? null
+            : item.Slots.Where((s, i) => s.IsLocked && slots.All[i].IsUnlocked).Select(s => s.Name).Order(StringComparer.Ordinal).ToList();
+
+    private static void AddUnlockedSlots(TooltipItem item, GemSlots slots, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
     {
         // a gemstone already needs an unlocked slot
         if (slots.Empty == 0 || !options.ContainsKey("UnlockedSlots") || !options.TryGetValue("UnlockedSlotsMatch", out var combinations))
             return;
+        if (UnlockedSlots(item, slots) is { } names)
+        {
+            var match = string.Join(',', names);
+            // it matters which ones if there are others left
+            if (names.Count < item.Slots.Count(s => s.IsLocked) && combinations.Contains(match))
+                filters["UnlockedSlotsMatch"] = match;
+            else if (names.Count > 0)
+                filters["UnlockedSlots"] = names.Count.ToString();
+            return;
+        }
         // the number does not include slots that never have to be unlocked, like amber on drills: they are on no item
         // in the list of unlocked slots, and there are more slots than anyone unlocked
         var neverUnlocked = options.Keys.Where(k => Regex.IsMatch(k, @"^[a-z]+\dGem$"))
             .Count(k => !combinations.Any(c => c.Contains(Regex.Replace(k[..^3], @"(\d)$", "_$1"), StringComparison.OrdinalIgnoreCase)));
         var mostUnlocked = combinations.Max(c => c.Count(l => l == '_' && !c.StartsWith("TAG", StringComparison.Ordinal)));
-        var unlocked = slots.Gems.Count + slots.Empty - Math.Clamp(slots.Count - mostUnlocked, 0, neverUnlocked);
+        var unlocked = slots.Gems.Count() + slots.Empty - Math.Clamp(slots.Count - mostUnlocked, 0, neverUnlocked);
         if (unlocked > 0)
             filters["UnlockedSlots"] = unlocked.ToString();
     }
@@ -257,7 +344,7 @@ internal static class TooltipFilters
     /// <summary>GOBLIN_OMELETTE_BLUE_CHEESE is written as "Blue Cheese Goblin Omelette Part"</summary>
     private static string? FindPart(string line, List<string> parts)
     {
-        var words = line.Split(' ', '-').Select(TextMatch.Normalize).Where(w => w.Length > 0).ToHashSet();
+        var words = line.Replace("Goblin Egg", "Goblin Omelette").Replace("Spooky Hook", "Phantom Hook").Split(' ', '-').Select(TextMatch.Normalize).Where(w => w.Length > 0).ToHashSet();
         return parts.Where(p => p.Contains('_') && p.ToLowerInvariant().Split('_').All(words.Contains))
             .Where(p => words.Count <= p.Split('_').Length + 1).MaxBy(p => p.Length);
     }

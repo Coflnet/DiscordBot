@@ -4,22 +4,22 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 /// <param name="Type">RUBY, JADE, ... or null if it could not be recognized</param>
 internal sealed record Gem(string Quality, string? Type);
 
-/// <param name="Gems">Applied gemstones in order</param>
-/// <param name="Empty">Unlocked slots without a gemstone</param>
-/// <param name="Locked">Slots that have to be unlocked first</param>
-internal sealed record GemSlots(IReadOnlyList<Gem> Gems, int Empty, int Locked)
+/// <param name="Gem">The applied gemstone</param>
+/// <param name="IsUnlocked">If a gemstone can be applied, some slots have to be unlocked first</param>
+internal sealed record GemSlot(Gem? Gem, bool IsUnlocked);
+
+/// <param name="All">All slots from left to right</param>
+internal sealed record GemSlots(IReadOnlyList<GemSlot> All)
 {
-    internal static readonly GemSlots None = new([], 0, 0);
-    internal int Count => Gems.Count + Empty + Locked;
+    internal static readonly GemSlots None = new([]);
+    internal int Count => All.Count;
+    internal IEnumerable<Gem> Gems => All.Where(s => s.Gem != null).Select(s => s.Gem!);
+    /// <summary>Unlocked slots without a gemstone</summary>
+    internal int Empty => All.Count(s => s.Gem == null && s.IsUnlocked);
 
     // slots without a gemstone only differ in how bright their symbol is
     internal static GemSlots From(IEnumerable<(Gem? Gem, Rgb Symbol)> slots)
-    {
-        var all = slots.ToList();
-        var gems = all.Where(s => s.Gem != null).Select(s => s.Gem!).ToList();
-        var locked = all.Count(s => s.Gem == null && s.Symbol.Max < 140);
-        return new(gems, all.Count - gems.Count - locked, locked);
-    }
+        => new(slots.Select(s => new GemSlot(s.Gem, s.Gem != null || s.Symbol.Max >= 140)).ToList());
 }
 
 /// <summary>Recognizes the gemstone slots</summary>
@@ -154,7 +154,7 @@ internal static class GemReader
     private static int Difference(Rgb a, Rgb b)
         => Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
 
-    private static double ColorDistance(Rgb a, Rgb b)
+    internal static double ColorDistance(Rgb a, Rgb b)
         => Math.Sqrt(Math.Pow(a.R - b.R, 2) + Math.Pow(a.G - b.G, 2) + Math.Pow(a.B - b.B, 2));
 
     private static Rgb Brightest(TooltipImage image, int fromX, int toX, int fromY, int toY)

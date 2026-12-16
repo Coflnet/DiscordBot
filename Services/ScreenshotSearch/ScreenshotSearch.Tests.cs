@@ -50,7 +50,7 @@ public sealed class ScreenshotSearchTests
 
     private static Dictionary<string, string> Filters(string title, string tier, string prefix, Dictionary<string, List<string>> options,
         IReadOnlyList<Gem> gems, params TooltipReader.Line[] lines)
-        => TooltipFilters.Create(new("", "", tier, prefix), title, lines, new(gems, 0, 0), null, options);
+        => TooltipFilters.Create(new("", "", tier, prefix), title, lines, new(gems.Select(g => new GemSlot(g, true)).ToList()), null, options);
 
     [TestCase("square-font.png")]
     [TestCase("cropped.png")]
@@ -252,7 +252,7 @@ public sealed class ScreenshotSearchTests
 
         Assert.That(image.Scale, Is.EqualTo(scale).Within(0.01));
         Assert.That(found.Gems, Is.EqualTo(new[] { new Gem("PERFECT", "AMBER"), new Gem("FINE", "JADE") }));
-        Assert.That((found.Empty, found.Locked), Is.EqualTo((1, 1)));
+        Assert.That((found.Empty, found.Count), Is.EqualTo((1, 4)));
         // end of a description
         var description = new TooltipReader.Line([headline.Runs[0] with { Text = "Gemstones." }]);
         Assert.That((await GemReader.Read([description], image, (_, _) => Task.FromResult<Rgb?[]?>(null))).Count, Is.Zero);
@@ -417,7 +417,7 @@ public sealed class ScreenshotSearchTests
     {
         var item = ItemData.Create("HYPERION", "MYTHIC", new Dictionary<string, string>
         {
-            ["Reforge"] = "Heroic", ["Recombobulated"] = "true", ["Stars"] = "6-10", ["looting_new"] = "7", ["ManaStealEnchant"] = "3", ["mana_steal"] = "4", ["mana_pool"] = "5",
+            ["Reforge"] = "Heroic", ["Recombobulated"] = "true", ["Stars"] = "6", ["looting_new"] = "7", ["ManaStealEnchant"] = "3", ["mana_steal"] = "4", ["mana_pool"] = "5",
             ["sapphire0Gem"] = "PERFECT", ["combat0Gem"] = "FINE", ["combat0GemType"] = "JASPER", ["UnlockedSlots"] = "2", ["PerfectGemsCount"] = "1",
             ["DrillPartFuelTank"] = "PERFECTLY_CUT_FUEL_TANK", ["AbilityScroll"] = "IMPLOSION_SCROLL WITHER_SHIELD_SCROLL"
         });
@@ -450,6 +450,186 @@ public sealed class ScreenshotSearchTests
         var filters = TooltipFilters.Create(new("Hyperion", "HYPERION", null, ""), "Hyperion", lines, GemSlots.None, null, options);
 
         Assert.That(filters.GetValueOrDefault("AbilityScroll"), Is.EqualTo(scrolls));
+    }
+
+    private static readonly Rgb White = new(255, 255, 255), Yellow = new(255, 255, 85), Gold = new(255, 170, 0), Red = new(255, 85, 85),
+        Blue = new(85, 85, 255), Green = new(0, 170, 0);
+
+    /// <summary>A line with parts in different colors</summary>
+    private static TooltipReader.Line Line(params (string Text, Rgb Color)[] parts)
+    {
+        var text = string.Concat(parts.Select(p => p.Text));
+        return new([new(text, 0, text.Length * 6, 0, 8, text.Length, text.Length) { Columns = [], Colors = parts.SelectMany(p => Enumerable.Repeat(p.Color, p.Text.Length)).ToList() }]);
+    }
+
+    private static Dictionary<string, List<string>> Options(params string[] names) => names.ToDictionary(n => n, _ => new List<string>());
+
+    [Test]
+    public void ColoredBonusesAreUpgrades()
+    {
+        var options = Options("HotPotatoCount", "ArtOfTheWar", "ArtOfPeace", "PowderCoating", "PlarvoidBook", "FarmingForDummies");
+
+        Assert.That(Filters("", "", "", options, [], Line(("Health: +222 ", White), ("(+60) ", Yellow), ("[+40] ", Red), ("(+7)", Blue)),
+            Line(("Strength: +30 ", White), ("[+5]", Gold))), Is.EquivalentTo(new Dictionary<string, string>
+        {
+            ["HotPotatoCount"] = "15",
+            ["ArtOfTheWar"] = "yes",
+            ["ArtOfPeace"] = "yes"
+        }));
+        Assert.That(Filters("", "", "", options, [], Line(("Mining Speed: +800 ", White), ("[+500] ", Gold), ("[+30]", Blue)),
+            Line(("Farming Fortune: +9 ", White), ("(+5)", Green))), Is.EquivalentTo(new Dictionary<string, string>
+        {
+            ["PowderCoating"] = "yes",
+            ["PlarvoidBook"] = "3",
+            ["FarmingForDummies"] = "5"
+        }));
+        // bonus of the reforge
+        Assert.That(Filters("", "", "", options, [], Line(("Health: +222 ", White), ("(+60)", Blue))), Is.Empty);
+    }
+
+    // the axe gets twice as much from a booster
+    [TestCase("Logs Cut: 59,755", "1")]
+    [TestCase("Boosters:", "2")]
+    public void ReadsTierOfBooster(string line, string tier)
+        => Assert.That(Filters("", "", "", Options("HelixSweep"), [], Line(("Sweep: +35 ", White), ("(+5)", Green)), Line(line))["HelixSweep"], Is.EqualTo(tier));
+
+    [TestCase("(3/10) Pet Candy Used", "Candy", "3")]
+    [TestCase("Price paid: 1,000,000 Coins", "WinningBid", "900000-1100000")]
+    [TestCase("Coins Consumed: 1,000", "CollectedCoins", "900-1100")]
+    [TestCase("Next Upgrade: +215? (14,000/15,000)", "SpiderKills", "12600-15400")]
+    [TestCase("Compact VII 80,000", "CompactBlocks", "72000-88000")]
+    [TestCase("Kills: 12", "StatsBook", ">0")]
+    [TestCase("Current Bonus: +99? Intelligence", "IntelligenceBonus", "356400-359999")]
+    [TestCase("Mana Cost: 40% of max", "ManaDisintegrator", "10")]
+    [TestCase("Mana Cost: 50% of max", "ManaDisintegrator", null)]
+    [TestCase("Mana Cost: 1,200? (7?)", "ManaDisintegrator", "7")]
+    [TestCase("Mana Cost: 1,200?", "ManaDisintegrator", null)]
+    [TestCase("Teleport 12 blocks ahead of", "TunedTransmission", "4")]
+    [TestCase("Teleport 8 blocks ahead of", "TunedTransmission", null)]
+    [TestCase("Ability: Ether Transmission", "Ethermerge", "yes")]
+    [TestCase("SHINY MYTHIC SWORD", "IsShiny", "yes")]
+    [TestCase("MYTHIC SWORD", "IsShiny", null)]
+    [TestCase("Snow Rune III", "NeveRune", "3")]
+    [TestCase("Tentacle Dyed", "DyeItem", "DYE_TENTACLE")]
+    public void ReadsUpgradesWithOwnLine(string line, string filter, string? value)
+        => Assert.That(Filters("", "", "", Options(filter), [], Line(line)).GetValueOrDefault(filter), Is.EqualTo(value));
+
+    [TestCase("Blue? but Red Abicase", "Model", "BLUE_RED")]
+    [TestCase("Sumsung? G3 Abicase", "Model", "SUMSUNG_1")]
+    [TestCase("Derp 4th Anniversary Sloth Hat", "PartyHatEmoji", "derp")]
+    [TestCase("New Year Cake (Year 7)", "CakeYear", "7")]
+    public void ReadsUpgradesFromTheName(string title, string filter, string value)
+    {
+        var options = new Dictionary<string, List<string>> { [filter] = ["Any", "BLUE_GREEN", "BLUE_RED", "SUMSUNG_1", "SUMSUNG_2", "derp", "None"] };
+
+        Assert.That(Filters(title, "", "", options, [])[filter], Is.EqualTo(value));
+    }
+
+    [TestCase("Rare Combat Growth Boost", "PET_ITEM_COMBAT_SKILL_BOOST_RARE")]
+    [TestCase("Combat Exp Boost", "PET_ITEM_COMBAT_SKILL_BOOST_RARE")]
+    [TestCase("Iron Claws", "PET_ITEM_IRON_CLAWS_COMMON")]
+    public void PetItemsHaveOtherNames(string shown, string item)
+    {
+        var options = new Dictionary<string, List<string>>
+        {
+            ["PetItem"] = ["PET_ITEM_COMBAT_SKILL_BOOST_COMMON", "PET_ITEM_COMBAT_SKILL_BOOST_RARE", "PET_ITEM_IRON_CLAWS_COMMON"]
+        };
+
+        Assert.That(Filters("[Lvl 1] Bee", "", "", options, [], Line(("Held Item: ", Gold), (shown, Blue)))["PetItem"], Is.EqualTo(item));
+    }
+
+    [Test]
+    public void RenamedAttributesUseTheOldFilter()
+    {
+        var options = new[] { "mending", "vitality", "mana_vampire", "fishing_experience", "ultimate_wisdom" }.ToDictionary(o => o, _ => new List<string> { "0", "10" });
+
+        Assert.That(Filters("", "", "", options, [], Line("Sea Wisdom III, Vitality IV"), Line("Vampiric Vitality II")), Is.EquivalentTo(new Dictionary<string, string>
+        {
+            ["fishing_experience"] = "3",
+            ["mending"] = "4",
+            ["mana_vampire"] = "2"
+        }));
+    }
+
+    [Test]
+    public void CounterInNameOfPetIsIgnored()
+        => Assert.That(TooltipFilters.ParsePet("[Lvl 100] [10.4k?] Ender Dragon"), Is.EqualTo(("Ender Dragon", 100)));
+
+    [Test]
+    public void FraggedItemsHaveSymbolInColorOfTheName()
+    {
+        var title = Line(("Spirit Mask", Gold)).Runs[0];
+
+        Assert.That(TooltipFilters.IsFragged(title with { Symbol = Gold }), Is.True);
+        // dyed
+        Assert.That(TooltipFilters.IsFragged(title with { Symbol = Blue }), Is.False);
+        Assert.That(TooltipFilters.IsFragged(title), Is.False);
+    }
+
+    [Test]
+    public void UsesNamesOfUnlockedSlots()
+    {
+        var item = new TooltipItem("", "", null, "") { Slots = [new("JASPER_0", true), new("COMBAT_0", true), new("AMBER_0", false)] };
+        var slots = new GemSlots([new(null, false), new(null, true), new(null, true)]);
+        var options = new Dictionary<string, List<string>> { ["UnlockedSlots"] = ["0", "5"], ["UnlockedSlotsMatch"] = ["Any", "COMBAT_0", "COMBAT_0,JASPER_0", "None"] };
+
+        Assert.That(TooltipFilters.UnlockedSlots(item, slots), Is.EqualTo(new[] { "COMBAT_0" }));
+        Assert.That(TooltipFilters.Create(item, "", [], slots, null, options), Is.EquivalentTo(new Dictionary<string, string> { ["UnlockedSlotsMatch"] = "COMBAT_0" }));
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    [TestCase(4)]
+    [TestCase(5)]
+    public void ReadsNumberOfMasterStars(int number)
+    {
+        const int scale = 2, width = 160, height = 40, top = 10, left = 70;
+        var pixels = Enumerable.Repeat((byte)20, width * scale * height * scale * 3).ToArray();
+        void Set(int x, int y, Rgb color)
+            => (pixels[(y * width * scale + x) * 3], pixels[(y * width * scale + x) * 3 + 1], pixels[(y * width * scale + x) * 3 + 2]) = (color.R, color.G, color.B);
+        // something that looks like letters
+        for (var y = 0; y < 14; y++)
+            for (var x = 0; x < 120; x++)
+                if ((x / scale * 7 + y / scale * 5) % 3 == 0)
+                    Set(10 + x, top * scale + y, White);
+        // these symbols have more details than one game pixel
+        for (var symbol = 0; symbol <= 5; symbol++)
+            for (var y = 0; y < 15; y++)
+                for (var x = 0; x < 15; x++)
+                    if (symbol < 5 ? Math.Abs(x - 7) + Math.Abs(y - 7) < 10 : StarReader.Numbers[number - 1].Split('\n')[y][x] == '#')
+                        Set((left + symbol * 8) * scale + x, top * scale + y, symbol < 5 ? Gold : Red);
+
+        var image = TooltipImage.FromPixels(pixels, width * scale, height * scale);
+
+        Assert.That(image.Scale, Is.EqualTo(scale).Within(0.01));
+        Assert.That(StarReader.Read(new("Item", 5, left - 4, top, 8, 4, 4) { Columns = [] }, image), Is.EqualTo((5 + number).ToString()));
+    }
+
+    [Test]
+    public void ReplyTellsWhyThereIsNoLowball()
+    {
+        var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), new Dictionary<string, string> { ["Stars"] = "6-10" }, [], 0, 0, []);
+
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("No lowball price, the number of master stars"));
+    }
+
+    [Test]
+    public void PriceKnowsAllUpgrades()
+    {
+        var item = ItemData.Create("HYPERION", "MYTHIC", new Dictionary<string, string>
+        {
+            ["Stars"] = "8", ["HotPotatoCount"] = "15", ["ArtOfTheWar"] = "yes", ["WinningBid"] = "900-1100", ["DyeItem"] = "DYE_CHOCOLATE", ["SnakeRune"] = "3", ["RodHook"] = "HOTSPOT_HOOK"
+        }, []);
+        var data = (Dictionary<string, object>)((Dictionary<string, object>)item["nbt"])["minecraft:custom_data"];
+
+        // otherwise all slots count as unlocked
+        Assert.That(data.Remove("timestamp"), Is.True);
+        Assert.That(JsonSerializer.Serialize(data), Is.EqualTo("""
+            {"id":"HYPERION","upgrade_level":8,"hot_potato_count":15,"art_of_war_count":1,"winning_bid":1000,"dye_item":"DYE_CHOCOLATE","runes":{"SNAKE":3},"hook":{"part":"HOTSPOT_HOOK"}}
+            """));
+        var pet = ItemData.Create("PET_BEE", "EPIC", new Dictionary<string, string> { ["PetLevel"] = "1", ["Candy"] = "4", ["PetSkin"] = "BEE_RGBEE" });
+        Assert.That(JsonSerializer.Serialize(pet), Does.Contain("candyUsed").And.Contain("BEE_RGBEE"));
     }
 
     private static ScreenshotSearchService Service()

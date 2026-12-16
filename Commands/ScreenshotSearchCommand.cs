@@ -99,6 +99,9 @@ public class ScreenshotSearchCommand : InteractionModuleBase
         var filters = result.Filters.Count == 0 ? "No filters found, searching for all of them."
             : string.Join('\n', result.Shown.Select(f => $"- {f.Text}").Concat(result.HiddenCount == 0 ? [] :
                 [$"-# {(result.Shown.Count > 0 ? "and " : "")}{result.HiddenCount} less valuable, the search in the title includes them too"]));
+        var lowball = result.Lowball != null ? Describe(result.Lowball) + "\n\n"
+            : result.Filters.GetValueOrDefault("Stars") == StarReader.UnknownMasterStars
+                ? "No lowball price, the number of master stars is too small to read. A screenshot with GUI scale 2 or higher helps.\n\n" : "";
         var auctions = result.TotalCount switch
         {
             null => "The auctions could not be loaded, the link still works.",
@@ -110,7 +113,7 @@ public class ScreenshotSearchCommand : InteractionModuleBase
         return new EmbedBuilder()
             .WithTitle(result.Item.Name)
             .WithUrl(result.Url)
-            .WithDescription($"{filters}\n\n{(result.Lowball == null ? "" : Describe(result.Lowball) + "\n\n")}{auctions}")
+            .WithDescription($"{filters}\n\n{lowball}{auctions}")
             .WithFooter("Read from the screenshot, check the filters before you buy")
             .WithColor(Color.Green)
             .Build();

@@ -38,9 +38,89 @@ internal static class FilterNames
         {
             case "Reforge":
                 // most only cost a few coins, the prices do not tell which ones need a reforge stone
-                return new($"{Title(value)} reforge", 0);
+                return new($"{Title(TooltipFilters.ReforgeName(value))} reforge", 0);
             case "Rarity":
                 return new(Title(value), null);
+            case "HotPotatoCount":
+                var books = long.Parse(value);
+                return new($"{value} potato {(value == "1" ? "book" : "books")}",
+                    Math.Min(books, 10) * Price("HOT_POTATO_BOOK") + Math.Max(0, books - 10) * Price("FUMING_POTATO_BOOK"));
+            case "ArtOfTheWar":
+                return new("The Art of War", Price("THE_ART_OF_WAR"));
+            case "ArtOfPeace":
+                return new("The Art of Peace", Price("THE_ART_OF_PEACE"));
+            case "PowderCoating":
+                return new("Divan's Powder Coating", Price("DIVAN_POWDER_COATING"));
+            case "PlarvoidBook":
+                return new($"{value} Polarvoid {(value == "1" ? "book" : "books")}", int.Parse(value) * Price("POLARVOID_BOOK"));
+            case "FarmingForDummies":
+                return new($"{value} Farming for Dummies", int.Parse(value) * Price("FARMING_FOR_DUMMIES"));
+            case "JalapenoBook":
+                return new("Jalapeno Book", Price("JALAPENO_BOOK"));
+            case "StatsBook":
+                return new("Book of Stats", Price("BOOK_OF_STATS"));
+            case "Ethermerge":
+                return new("Ether Transmission", Price("ETHERWARP_CONDUIT"));
+            case "TunedTransmission":
+                return new($"{value} Transmission {(value == "1" ? "Tuner" : "Tuners")}", int.Parse(value) * Price("TRANSMISSION_TUNER"));
+            case "PowerAbilityScroll":
+                return new(Title(value), Price(value));
+            case "TalismanEnrichment":
+                return new("Enriched", Price("TALISMAN_ENRICHMENT_MAGIC_FIND"));
+            case "DyeItem":
+                return value == "Any" ? new("Dyed", null) : new(Title(value.StartsWith("DYE_", StringComparison.Ordinal) ? value["DYE_".Length..] + " Dye" : value), Price(value));
+            case "Skin" or "PetSkin":
+                return value == "Any" ? new("Any skin", null) : new($"{Title(value)} skin", Price(filter == "PetSkin" ? "PET_SKIN_" + value : value));
+            case "IsShiny":
+                return new("Shiny", null);
+            case "Candy":
+                return new($"{value} pet candy used", null);
+            case "Color":
+                return new($"Color #{value}", null);
+            case "CakeYear":
+                return new($"Year {value}", null);
+            case "HandlesFound":
+                return new($"{value} {(value == "1" ? "handle" : "handles")} found", null);
+            case "PartyHatColor" or "CrabHatColor":
+                return new($"{Title(value)} hat", null);
+            case "PartyHatYear":
+                return new($"Hat from {value}", null);
+            case "WinningBid":
+                return new($"About {Number(value)} coins paid", null);
+            case "EmanKills":
+                return new($"About {Number(value)} enderman kills", null);
+            case "SpiderKills":
+                return new($"About {Number(value)} spider kills", null);
+            case "ZombieKills":
+                return new($"About {Number(value)} zombie kills", null);
+            case "LogsCut":
+                return new($"About {Number(value)} logs cut", null);
+            case "CollectedCoins":
+                return new($"About {Number(value)} coins consumed", null);
+            case "BassWeight":
+                return new($"About {Number(value)} lbs", null);
+            // the level of the enchantment matters, hardly anyone pays for the exact number
+            case "CompactBlocks":
+                return new($"About {Number(value)} blocks for Compact", 0);
+            case "ExpertiseKills":
+                return new($"About {Number(value)} kills for Expertise", 0);
+            case "IntelligenceBonus":
+                return new($"{UpgradeReader.Middle(value) / 3600} bonus intelligence", null);
+            case "ManaDisintegrator":
+                return new($"{value} Mana {(value == "1" ? "Disintegrator" : "Disintegrators")}", int.Parse(value) * Price("MANA_DISINTEGRATOR"));
+            case "PartyHatEmoji":
+                return new($"{Title(value)} hat", null);
+            case "Model":
+                return new($"{UpgradeReader.ModelName(value)} model", null);
+            case "HelixSweep" or "HelixForagingFortune" or "HelixForagingWisdom" or "HelixHuntingWisdom":
+                var booster = ItemData.SnakeCase(filter["Helix".Length..]).ToUpperInvariant() + "_BOOSTER";
+                return new($"{Title(booster)} {value}", value == "2" ? Price(booster + "_UNCOMMON") : Math.Max(Price(booster), Price(booster + "_COMMON")));
+            case "ThunderCharge":
+                return new($"About {Number(value)} thunder charge", null);
+            case "PickonimbusDurability":
+                return new($"About {Number(value)} uses left", null);
+            case "UnlockedSlotsMatch":
+                return new($"Unlocked gem slots: {string.Join(", ", value.Split(',').Select(s => Title(Regex.Replace(s, @"_\d$", ""))))}", null);
             case "PetLevel":
                 return new($"Level {value}", null);
             case "Stars":
@@ -59,8 +139,14 @@ internal static class FilterNames
                 return new($"{value} {quality.ToLowerInvariant()} {(value == "1" ? "gem" : "gems")}",
                     int.Parse(value) * Price($"{quality.ToUpperInvariant()}_RUBY_GEM"));
         }
-        if (filter.StartsWith("DrillPart", StringComparison.Ordinal))
-            return new(Title(value), Price(value));
+        if (filter.StartsWith("DrillPart", StringComparison.Ordinal) || filter.StartsWith("Rod", StringComparison.Ordinal))
+            return new(Title(value), Price(value.ToUpperInvariant()));
+        if (UpgradeReader.IsRune(filter))
+        {
+            var rune = ItemData.RuneTag(filter);
+            return new($"{UpgradeReader.RuneName(filter)} Rune {value}",
+                prices.TryGetValue($"RUNE_{rune}_{value}", out var runePrice) ? runePrice : Price("UNIQUE_RUNE_" + rune));
+        }
         if (filter.EndsWith("Gem", StringComparison.Ordinal))
         {
             // "amber0Gem" only accepts amber, "mining0Gem" has the type in an own filter
@@ -69,6 +155,8 @@ internal static class FilterNames
         }
         return new($"{TooltipFilters.EnchantmentTitle(filter)} {value}", EnchantmentPrice(TooltipFilters.EnchantmentTag(filter), int.Parse(value), prices));
     }
+
+    private static string Number(string range) => UpgradeReader.Middle(range).ToString("N0", CultureInfo.InvariantCulture);
 
     private static long EnchantmentPrice(string tag, int level, IReadOnlyDictionary<string, long> prices)
     {

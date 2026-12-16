@@ -16,13 +16,57 @@ internal static class ItemData
         "midas_touch", "speed", "trophy_hunter", "undead", "undead_resistance", "veteran", "vitality", "warrior"
     ];
 
+    /// <summary>Names in the item data of filters that are a number or "yes"</summary>
+    private static readonly Dictionary<string, string> Numbers = new()
+    {
+        ["Stars"] = "upgrade_level",
+        ["HotPotatoCount"] = "hot_potato_count",
+        ["ArtOfTheWar"] = "art_of_war_count",
+        ["ArtOfPeace"] = "artOfPeaceApplied",
+        ["PowderCoating"] = "divan_powder_coating",
+        ["PlarvoidBook"] = "polarvoid",
+        ["FarmingForDummies"] = "farming_for_dummies_count",
+        ["Ethermerge"] = "ethermerge",
+        ["TunedTransmission"] = "tuned_transmission",
+        ["IsShiny"] = "is_shiny",
+        ["JalapenoBook"] = "jalapeno_count",
+        ["WinningBid"] = "winning_bid",
+        ["EmanKills"] = "eman_kills",
+        ["ThunderCharge"] = "thunder_charge",
+        ["SpiderKills"] = "spider_kills",
+        ["ZombieKills"] = "zombie_kills",
+        ["LogsCut"] = "logs_cut",
+        ["CollectedCoins"] = "collected_coins",
+        ["BassWeight"] = "bass_weight",
+        ["CompactBlocks"] = "compact_blocks",
+        ["ExpertiseKills"] = "expertise_kills",
+        ["IntelligenceBonus"] = "bottle_of_jyrre_seconds",
+        ["ManaDisintegrator"] = "mana_disintegrator_count",
+        ["PickonimbusDurability"] = "pickonimbus_durability",
+        ["HandlesFound"] = "handles_found",
+        ["CakeYear"] = "new_years_cake"
+    };
+    /// <summary>Names in the item data of filters that have the same text there</summary>
+    private static readonly Dictionary<string, string> Texts = new()
+    {
+        ["Skin"] = "skin",
+        ["DyeItem"] = "dye_item",
+        ["PowerAbilityScroll"] = "power_ability_scroll",
+        ["TalismanEnrichment"] = "talisman_enrichment",
+        ["PartyHatColor"] = "party_hat_color",
+        ["CrabHatColor"] = "party_hat_color",
+        ["PartyHatEmoji"] = "party_hat_emoji",
+        ["Model"] = "model"
+    };
+
     /// <param name="tag">Internal id of the item</param>
     /// <param name="rarity">Rarity including upgrades</param>
     /// <param name="filters">What is known about it, as filters of the auction search</param>
+    /// <param name="unlockedSlots">Names of the unlocked gemstone slots if they are known</param>
     /// <returns>Object in the format of an inventory slot</returns>
-    internal static Dictionary<string, object> Create(string tag, string? rarity, IReadOnlyDictionary<string, string> filters)
+    internal static Dictionary<string, object> Create(string tag, string? rarity, IReadOnlyDictionary<string, string> filters, IReadOnlyList<string>? unlockedSlots = null)
     {
-        var data = filters.TryGetValue("PetLevel", out var level) ? CreatePet(tag, rarity, int.Parse(level), filters) : CreateItem(tag, filters);
+        var data = filters.TryGetValue("PetLevel", out var level) ? CreatePet(tag, rarity, int.Parse(level), filters) : CreateItem(tag, filters, unlockedSlots);
         return new()
         {
             ["count"] = 1,
@@ -35,20 +79,32 @@ internal static class ItemData
         };
     }
 
-    private static Dictionary<string, object> CreateItem(string tag, IReadOnlyDictionary<string, string> filters)
+    private static Dictionary<string, object> CreateItem(string tag, IReadOnlyDictionary<string, string> filters, IReadOnlyList<string>? unlockedSlots)
     {
         var data = new Dictionary<string, object> { ["id"] = tag };
         var enchantments = new Dictionary<string, int>();
         var attributes = new Dictionary<string, int>();
-        var gems = new Dictionary<string, string>();
+        var gems = new Dictionary<string, object>();
+        if (unlockedSlots != null)
+            // all slots count as unlocked without it, they did not have to be unlocked on old items
+            data["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (unlockedSlots?.Count > 0)
+            gems["unlocked_slots"] = unlockedSlots;
         foreach (var (filter, value) in filters)
             if (filter == "Reforge")
                 data["modifier"] = value;
             else if (filter == "Recombobulated")
                 data["rarity_upgrades"] = 1;
-            else if (filter == "Stars")
-                // the lowest of "6-10" to not pay too much
-                data["upgrade_level"] = int.Parse(value.Split('-')[0]);
+            else if (Numbers.TryGetValue(filter, out var number))
+                data[number] = value == "yes" ? 1 : UpgradeReader.Middle(value);
+            else if (Texts.TryGetValue(filter, out var text))
+                data[text] = value;
+            else if (filter.StartsWith("Rod", StringComparison.Ordinal))
+                data[filter["Rod".Length..].ToLowerInvariant()] = new Dictionary<string, object> { ["part"] = value };
+            else if (filter == "Color")
+                data["color"] = string.Join(':', Convert.FromHexString(value));
+            else if (UpgradeReader.IsRune(filter))
+                data["runes"] = new Dictionary<string, int> { [RuneTag(filter)] = int.Parse(value) };
             else if (filter == "AbilityScroll")
                 data["ability_scroll"] = value.Split(' ');
             else if (filter.StartsWith("DrillPart", StringComparison.Ordinal))
@@ -76,14 +132,19 @@ internal static class ItemData
             ["type"] = tag[PetPrefix.Length..],
             ["exp"] = PetExperience(level, rarity),
             ["tier"] = rarity ?? "",
-            ["candyUsed"] = 0
+            ["candyUsed"] = int.Parse(filters.GetValueOrDefault("Candy", "0"))
         };
+        if (filters.TryGetValue("PetSkin", out var skin))
+            pet["skin"] = skin;
         if (filters.TryGetValue("PetItem", out var item))
             pet["heldItem"] = item;
         return new() { ["id"] = "PET", ["petInfo"] = JsonSerializer.Serialize(pet) };
     }
 
-    private static string SnakeCase(string text) => Regex.Replace(text, "(?<=[a-z])(?=[A-Z])", "_").ToLowerInvariant();
+    /// <summary>"GrandSearingRune" to "GRAND_SEARING"</summary>
+    internal static string RuneTag(string filter) => filter == "EndRune" ? "DRAGON" : UpgradeReader.RuneName(filter).Replace(' ', '_').ToUpperInvariant();
+
+    internal static string SnakeCase(string text) => Regex.Replace(text, "(?<=[a-z])(?=[A-Z])", "_").ToLowerInvariant();
 
     /// <summary>Experience needed for a level, rare pets start later in the list. Same as PetLevelFilter in SkyFilter.</summary>
     internal static long PetExperience(int level, string? rarity)

@@ -59,6 +59,16 @@ internal sealed class TooltipImage
     /// <summary>The same image with the grid moved right by a part of a game pixel, text behind some symbols is not aligned</summary>
     internal TooltipImage Shifted(double part) => new(rgb, pixelWidth, pixelHeight, startX + part * Scale, startY, Scale, scaleY);
 
+    /// <summary>A single pixel of the screenshot at a part of a game pixel, some symbols are drawn with twice the details</summary>
+    internal Rgb PixelAt(double x, double y)
+    {
+        int column = (int)(startX + x * Scale), row = (int)(startY + y * scaleY);
+        if (column < 0 || row < 0 || column >= pixelWidth || row >= pixelHeight)
+            return default;
+        var i = (row * pixelWidth + column) * 3;
+        return new(rgb[i], rgb[i + 1], rgb[i + 2]);
+    }
+
     /// <returns>null if the data is not a png or jpeg or too large</returns>
     internal static TooltipImage? Load(byte[] data)
     {

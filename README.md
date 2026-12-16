@@ -122,8 +122,11 @@ that step on GitHub. Running `/issue` again would create a duplicate.
 ## Search with a screenshot
 
 Right click a message with a screenshot of an item, then Apps > `Search item on auctions`. The bot reads the
-item, reforge, stars, enchantments, ability scrolls, gemstones, unlocked slots, drill parts and pet details and links the
-matching auction search, once with all filters and once with only the most valuable ones.
+item and every upgrade that is visible on the tooltip and links the matching auction search, once with all filters and once
+with only the most valuable ones. Counters (kills, price paid, logs cut, ...) are searched with a range of 10%.
+Not on the tooltip and therefore never used: base stat boost, item and boss tier, wood singularity, raffle year, which
+stat was enriched, owners of cakes, creation time and the color of armor without advanced tooltips (F3 + H).
+The number of master stars can only be read with a GUI scale of 2 or higher.
 It needs premium or higher and works with the normal tooltip and the Iconographic mod.
 
 `/screenshot-search-settings` changes what counts as valuable: `min-craft-cost` (default 0) ignores everything that adds
