@@ -67,10 +67,12 @@ internal static class TooltipFilters
     }
 
     /// <summary>Items upgraded with fragments are an own item, they only have an additional symbol in the color of the name in front of it</summary>
-    internal static bool IsFragged(TooltipReader.Run title)
+    /// <param name="title">Name line</param>
+    /// <param name="isDyed">Dyed items have a symbol too, it is the first one if there are two</param>
+    internal static bool IsFragged(TooltipReader.Run title, bool isDyed = false)
     {
         var first = title.Text.TakeWhile(c => !char.IsLetter(c)).Count();
-        return title.Symbol is { } symbol && first < title.Colors.Count && GemReader.ColorDistance(symbol, title.Colors[first]) < 40;
+        return title.Symbol is { } symbol && (!isDyed || title.HasSecondSymbol) && first < title.Colors.Count && GemReader.ColorDistance(symbol, title.Colors[first]) < 40;
     }
 
     private static TooltipReader.Run? FindTitle(TooltipReader.Run rarity, List<TooltipReader.Run> runs)

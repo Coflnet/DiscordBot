@@ -7,7 +7,7 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 internal static class UpgradeReader
 {
     private const string Yes = "yes", Any = "Any";
-    private const int DefaultTeleportRange = 8, MostPotatoBooks = 15, DefaultManaCost = 50, SecondsPerIntelligence = 3600;
+    private const int DefaultTeleportRange = 8, MostPotatoBooks = 15, DefaultManaCost = 50;
     private static readonly Regex Bonus = new(@"[(\[]\+([\d,.]+)[)\]]", RegexOptions.CultureInvariant);
     private static readonly Regex Rune = new(@"^(.+) Rune ([IVXl1]+)$", RegexOptions.CultureInvariant);
 
@@ -30,7 +30,7 @@ internal static class UpgradeReader
         string? FindAround(string pattern) => Find(pattern) is { } text && ParseNumber(text) is { } number and > 0 ? Around(number) : null;
         bool Has(string text) => runs.Any(r => r.Text.Contains(text, StringComparison.Ordinal));
 
-        AddStatBonuses(runs, Set);
+        AddStatBonuses(lines, Set);
         Set("Candy", Find(@"\((\d+)/10\) Pet Candy Used"));
         Set("TalismanEnrichment", Has("Enriched") ? Any : null);
         Set("IsShiny", runs.Any(r => r.Text.Contains(TooltipFilters.ShinyPrefix, StringComparison.Ordinal) && TooltipFilters.RarityOf(r) != null) ? Yes : null);
@@ -49,9 +49,7 @@ internal static class UpgradeReader
         Set("BassWeight", FindAround(@"^Current weight: ([\d,]+) lbs"));
         Set("CompactBlocks", FindAround(@"^Compact [IVX]+ ([\d,]+)$"));
         Set("ExpertiseKills", FindAround(@"^Expertise [IVX]+ ([\d,]+)$"));
-        // every hour adds one intelligence
-        Set("IntelligenceBonus", ParseNumber(Find(@"^Current Bonus: \+([\d,]+)")) is { } bonus
-            ? $"{bonus * SecondsPerIntelligence}-{(bonus + 1) * SecondsPerIntelligence - 1}" : null);
+        Set("IntelligenceBonus", ParseNumber(Find(@"^Current Bonus: \+([\d,]+)"))?.ToString());
         // power orbs show it as a lower cost, all other items have the number behind it
         Set("ManaDisintegrator", Find(@"^Mana Cost: .*\((\d+)\W?\)") ?? (ParseNumber(Find(@"^Mana Cost: (\d+)% of max")) is { } cost and < DefaultManaCost ? (DefaultManaCost - cost).ToString() : null));
         Set("PickonimbusDurability", FindAround(@"(?:^|after )([\d,]+) uses"));
@@ -77,6 +75,8 @@ internal static class UpgradeReader
                 Set(filter, rune.Groups[2].Value.Length.ToString());
     }
 
+    internal static bool IsDyed(IReadOnlyList<TooltipReader.Line> lines) => lines.SelectMany(l => l.Runs).Any(r => r.Text.EndsWith(" Dyed", StringComparison.Ordinal));
+
     /// <summary>Name on the tooltip, some filters use a different one</summary>
     internal static string RuneName(string filter) => filter switch
     {
@@ -98,11 +98,13 @@ internal static class UpgradeReader
 
     internal static bool IsRune(string filter) => filter.Length > 4 && filter.EndsWith("Rune", StringComparison.Ordinal);
 
-    private static void AddStatBonuses(List<TooltipReader.Run> runs, Action<string, string?> set)
+    private static void AddStatBonuses(IReadOnlyList<TooltipReader.Line> lines, Action<string, string?> set)
     {
         // "Health: +222 (+60) [+40] (+7)"
-        var bonuses = (from run in runs
-                       let stat = run.Text.Split(':')[0]
+        var bonuses = (from line in lines
+                       from run in line.Runs
+                       // the mod has the name at the other side of the line
+                       let stat = (run.Text.Contains(':') ? run : line.Runs[0]).Text.Split(':')[0]
                        where run.Colors.Count == run.Text.Length
                        from Match match in Bonus.Matches(run.Text)
                        let amount = ParseNumber(match.Groups[1].Value)
@@ -121,7 +123,7 @@ internal static class UpgradeReader
         set("PowderCoating", (Find("Mining Speed", BonusColor.Gold, true) ?? Find("Mining Fortune", BonusColor.Gold, true)) == null ? null : Yes);
         set("PlarvoidBook", (Find("Mining Speed", BonusColor.Blue, true) / 10)?.ToString());
         // the axe gets twice as much from a booster as the armor
-        var isAxe = runs.Any(r => r.Text.StartsWith("Logs Cut: ", StringComparison.Ordinal));
+        var isAxe = lines.SelectMany(l => l.Runs).Any(r => r.Text.StartsWith("Logs Cut: ", StringComparison.Ordinal));
         string? Booster(string stat, int better, int betterOfAxe)
             => Find(stat, BonusColor.Green, false) is { } amount ? amount == (isAxe ? betterOfAxe : better) ? "2" : "1" : null;
         set("HelixSweep", Booster("Sweep", 5, 10));
@@ -137,7 +139,8 @@ internal static class UpgradeReader
         < 48 => BonusColor.Gold,
         < 75 => BonusColor.Yellow,
         > 100 and < 140 => BonusColor.Green,
-        > 220 and < 260 => BonusColor.Blue,
+        // the mod uses a lighter one
+        > 200 and < 260 => BonusColor.Blue,
         _ => BonusColor.Other
     };
 

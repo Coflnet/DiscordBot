@@ -40,7 +40,6 @@ internal static class ItemData
         ["BassWeight"] = "bass_weight",
         ["CompactBlocks"] = "compact_blocks",
         ["ExpertiseKills"] = "expertise_kills",
-        ["IntelligenceBonus"] = "bottle_of_jyrre_seconds",
         ["ManaDisintegrator"] = "mana_disintegrator_count",
         ["PickonimbusDurability"] = "pickonimbus_durability",
         ["HandlesFound"] = "handles_found",
@@ -101,6 +100,9 @@ internal static class ItemData
                 data[text] = value;
             else if (filter.StartsWith("Rod", StringComparison.Ordinal))
                 data[filter["Rod".Length..].ToLowerInvariant()] = new Dictionary<string, object> { ["part"] = value };
+            else if (filter == "IntelligenceBonus")
+                // every hour adds one
+                data["bottle_of_jyrre_seconds"] = int.Parse(value) * 3600;
             else if (filter == "Color")
                 data["color"] = string.Join(':', Convert.FromHexString(value));
             else if (UpgradeReader.IsRune(filter))
@@ -142,7 +144,15 @@ internal static class ItemData
     }
 
     /// <summary>"GrandSearingRune" to "GRAND_SEARING"</summary>
-    internal static string RuneTag(string filter) => filter == "EndRune" ? "DRAGON" : UpgradeReader.RuneName(filter).Replace(' ', '_').ToUpperInvariant();
+    internal static string RuneTag(string filter) => filter switch
+    {
+        "EndRune" => "DRAGON",
+        "BloodRune" => "BLOOD_2",
+        "PestilenceRune" => "ZOMBIE_SLAYER",
+        "FadingRainbowRune" => "AXE_RAINBOW",
+        "BarkshatterRune" => "AXE_SHATTER",
+        _ => UpgradeReader.RuneName(filter).Replace(' ', '_').ToUpperInvariant()
+    };
 
     internal static string SnakeCase(string text) => Regex.Replace(text, "(?<=[a-z])(?=[A-Z])", "_").ToLowerInvariant();
 

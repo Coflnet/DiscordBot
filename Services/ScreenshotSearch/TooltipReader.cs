@@ -16,6 +16,7 @@ internal static class TooltipReader
         internal IReadOnlyList<Rgb> Colors { get; init; } = [];
         /// <summary>Color of the symbol directly before the text, if there is one</summary>
         internal Rgb? Symbol { get; init; }
+        internal bool HasSecondSymbol { get; init; }
     }
 
     internal sealed record Line(IReadOnlyList<Run> Runs)
@@ -82,17 +83,23 @@ internal static class TooltipReader
         Rgb Brightest(int from, int to) => Enumerable.Range(run.Y, run.Height - 1).SelectMany(y => Enumerable.Range(from, to - from).Select(x => image[x, y]))
             .DefaultIfEmpty().MaxBy(c => c.Max);
         bool IsEmpty(int x) => Brightest(x, x + 1).Max < 150;
-        var end = run.X;
-        while (end > 0 && run.X - end < MaxGap && IsEmpty(end - 1))
-            end--;
-        var start = end;
-        while (start > 0 && end - start <= MaxGap && !IsEmpty(start - 1))
-            start--;
+        (int Start, int End)? SymbolBefore(int x)
+        {
+            var end = x;
+            while (end > 0 && x - end < MaxGap && IsEmpty(end - 1))
+                end--;
+            var start = end;
+            while (start > 0 && end - start <= MaxGap && !IsEmpty(start - 1))
+                start--;
+            // the side of a frame is thinner
+            return end - start is > 2 and <= MaxGap ? (start, end) : null;
+        }
+        var symbol = SymbolBefore(run.X);
         return run with
         {
             Colors = run.Columns.Select(c => Brightest(c.Start, c.End)).ToList(),
-            // the side of a frame is thinner
-            Symbol = end - start is > 2 and <= MaxGap ? Brightest(start, end) : null
+            Symbol = symbol is { } found ? Brightest(found.Start, found.End) : null,
+            HasSecondSymbol = symbol != null && SymbolBefore(symbol.Value.Start) != null
         };
     }
 

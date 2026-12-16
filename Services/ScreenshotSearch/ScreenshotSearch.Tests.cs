@@ -34,7 +34,9 @@ public sealed class ScreenshotSearchTests
         ["PerfectGemsCount"] = ["0", "5"],
         ["UnlockedSlots"] = ["0", "5"],
         ["UnlockedSlotsMatch"] = ["Any", "JADE_0", "TAG_String: \"JADE_0\"", "None"],
-        ["DrillPartEngine"] = ["None", "AMBER_POLISHED_DRILL_ENGINE"]
+        ["DrillPartEngine"] = ["None", "AMBER_POLISHED_DRILL_ENGINE"],
+        ["PowderCoating"] = ["yes"],
+        ["PlarvoidBook"] = ["0", "5"]
     };
 
     private static byte[] Screenshot(string name)
@@ -82,12 +84,14 @@ public sealed class ScreenshotSearchTests
             ["prismatic"] = "5",
             ["amber0Gem"] = "PERFECT",
             // only jade, amber never has to be unlocked
-            ["UnlockedSlots"] = "1"
+            ["UnlockedSlots"] = "1",
+            ["PowderCoating"] = "yes",
+            ["PlarvoidBook"] = "5"
         }));
         Assert.That(result.TotalCount, Is.EqualTo(1));
         Assert.That(result.Shown.Select(s => s.Text), Is.EqualTo(new[]
             { "1 unlocked gem slot", "Perfect Amber gem", "Recombobulated", "Fortune 4" }));
-        Assert.That(result.HiddenCount, Is.EqualTo(8));
+        Assert.That(result.HiddenCount, Is.EqualTo(10));
         // 20% below the median, the undercut of the user
         Assert.That((result.Lowball!.Price, result.Lowball.SettingsLoaded), Is.EqualTo((40_000_000, true)));
     }
@@ -483,6 +487,14 @@ public sealed class ScreenshotSearchTests
             ["PlarvoidBook"] = "3",
             ["FarmingForDummies"] = "5"
         }));
+        // the mod has the name and the numbers at different sides of the line
+        var name = Line(("Mining Speed", White)).Runs[0];
+        var numbers = Line(("+3,260 ", Gold), ("[+500] ", Gold), ("[+50]", new(69, 155, 255))).Runs[0];
+        Assert.That(Filters("", "", "", options, [], new TooltipReader.Line([name, numbers])), Is.EquivalentTo(new Dictionary<string, string>
+        {
+            ["PowderCoating"] = "yes",
+            ["PlarvoidBook"] = "5"
+        }));
         // bonus of the reforge
         Assert.That(Filters("", "", "", options, [], Line(("Health: +222 ", White), ("(+60)", Blue))), Is.Empty);
     }
@@ -499,7 +511,7 @@ public sealed class ScreenshotSearchTests
     [TestCase("Next Upgrade: +215? (14,000/15,000)", "SpiderKills", "12600-15400")]
     [TestCase("Compact VII 80,000", "CompactBlocks", "72000-88000")]
     [TestCase("Kills: 12", "StatsBook", ">0")]
-    [TestCase("Current Bonus: +99? Intelligence", "IntelligenceBonus", "356400-359999")]
+    [TestCase("Current Bonus: +99? Intelligence", "IntelligenceBonus", "99")]
     [TestCase("Mana Cost: 40% of max", "ManaDisintegrator", "10")]
     [TestCase("Mana Cost: 50% of max", "ManaDisintegrator", null)]
     [TestCase("Mana Cost: 1,200? (7?)", "ManaDisintegrator", "7")]
@@ -561,9 +573,11 @@ public sealed class ScreenshotSearchTests
         var title = Line(("Spirit Mask", Gold)).Runs[0];
 
         Assert.That(TooltipFilters.IsFragged(title with { Symbol = Gold }), Is.True);
-        // dyed
-        Assert.That(TooltipFilters.IsFragged(title with { Symbol = Blue }), Is.False);
         Assert.That(TooltipFilters.IsFragged(title), Is.False);
+        // dyed items have another symbol in front of it, the dye can have the color of the name
+        Assert.That(TooltipFilters.IsFragged(title with { Symbol = Blue }), Is.False);
+        Assert.That(TooltipFilters.IsFragged(title with { Symbol = Gold }, isDyed: true), Is.False);
+        Assert.That(TooltipFilters.IsFragged(title with { Symbol = Gold, HasSecondSymbol = true }, isDyed: true), Is.True);
     }
 
     [Test]

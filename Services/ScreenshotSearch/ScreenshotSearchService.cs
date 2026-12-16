@@ -80,7 +80,7 @@ public sealed class ScreenshotSearchService
 
         foreach (var (title, run) in TooltipFilters.NameCandidates(lines))
         {
-            var item = await FindItem(title, TooltipFilters.IsFragged(run), cancellationToken);
+            var item = await FindItem(title, TooltipFilters.IsFragged(run, UpgradeReader.IsDyed(lines)), cancellationToken);
             if (item == null)
                 continue;
             var options = (await Get<List<FilterOption>>($"{apiUrl}/api/filter/options?itemTag={Uri.EscapeDataString(item.Tag)}", cancellationToken))
@@ -109,6 +109,8 @@ public sealed class ScreenshotSearchService
     private async Task<TooltipItem?> FindItem(string title, bool isFragged, CancellationToken cancellationToken)
     {
         var name = TooltipFilters.ParsePet(title) is { } pet ? pet.Name + " Pet" : Regex.Replace(title, @" \(.*\)$", "");
+        // charging it changes the name
+        name = Regex.Replace(name, "Pulse (Relic|Artifact|Heirloom)$", "Pulse Ring");
         var words = name.Split(' ');
         // the search does not know reforges, so the first words are left out until there is a match
         for (var skip = 0; skip <= Math.Min(MaxReforgeWords, words.Length - 1); skip++)
@@ -134,7 +136,7 @@ public sealed class ScreenshotSearchService
 
     private async Task<IEnumerable<SearchItem>> SearchItems(string text, CancellationToken cancellationToken)
         => (await Get<List<SearchItem>>($"{apiUrl}/api/item/search/{Uri.EscapeDataString(text)}", cancellationToken)).Where(r => r.Type == "item")
-            .Select(r => r with { Name = r.Name.Replace(" - bazaar", "").Replace(" - not on ah", "") });
+            .Select(r => r with { Name = r.Name.Replace(" - bazaar", "").Replace(" - not on ah", "").Replace("⭐ ", "") });
 
     /// <summary>The tooltip only has the name of the skin, the filter needs its id</summary>
     private async Task AddSkin(string title, List<TooltipReader.Line> lines, Dictionary<string, List<string>> options,

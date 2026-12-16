@@ -105,7 +105,7 @@ internal static class FilterNames
             case "ExpertiseKills":
                 return new($"About {Number(value)} kills for Expertise", 0);
             case "IntelligenceBonus":
-                return new($"{UpgradeReader.Middle(value) / 3600} bonus intelligence", null);
+                return new($"{value} bonus intelligence", null);
             case "ManaDisintegrator":
                 return new($"{value} Mana {(value == "1" ? "Disintegrator" : "Disintegrators")}", int.Parse(value) * Price("MANA_DISINTEGRATOR"));
             case "PartyHatEmoji":
