@@ -6,10 +6,12 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 /// <param name="Title">The name as written on the tooltip</param>
 /// <param name="Item">The item it belongs to</param>
 /// <param name="Filters">Recognized filters, keys and values as used by the auction search</param>
+/// <param name="Shown">Readable filters, only the most valuable ones if there are many</param>
+/// <param name="HiddenCount">How many filters are not in <paramref name="Shown"/></param>
 /// <param name="TotalCount">Active auctions matching all filters, null if it could not be loaded</param>
 /// <param name="Cheapest">The cheapest of them</param>
 internal sealed record ScreenshotSearchResult(string Title, TooltipItem Item, IReadOnlyDictionary<string, string> Filters,
-    int? TotalCount, IReadOnlyList<ScreenshotSearchService.Auction> Cheapest);
+    IReadOnlyList<FilterNames.Entry> Shown, int HiddenCount, int? TotalCount, IReadOnlyList<ScreenshotSearchService.Auction> Cheapest);
 
 /// <summary>Turns a screenshot of an item into an auction search</summary>
 public sealed class ScreenshotSearchService
@@ -17,6 +19,7 @@ public sealed class ScreenshotSearchService
     internal const string HttpClientName = "screenshot-search";
     internal const string Website = "https://sky.coflnet.com";
     private const int MaxReforgeWords = 2;
+    private const int MaxShownFilters = 12;
 
     internal sealed record Auction(string Uuid, string ItemName, long StartingBid, long HighestBidAmount, bool Bin)
     {
@@ -49,17 +52,20 @@ public sealed class ScreenshotSearchService
         if (image == null)
             return null;
 
-        foreach (var title in TooltipFilters.NameCandidates(lines))
+        foreach (var (title, run) in TooltipFilters.NameCandidates(lines))
         {
             var item = await FindItem(title, cancellationToken);
             if (item == null)
                 continue;
             var options = (await Get<List<FilterOption>>($"{apiUrl}/api/filter/options?itemTag={Uri.EscapeDataString(item.Tag)}", cancellationToken))
                 .ToDictionary(o => o.Name, o => o.Options);
-            var gems = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, cancellationToken));
-            var filters = TooltipFilters.Create(item, title, lines, gems, options);
+            var slots = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, cancellationToken));
+            var filters = TooltipFilters.Create(item, title, lines, slots, StarReader.Read(run, image), options);
             var auctions = await FindAuctions(item.Tag, filters, cancellationToken);
-            return new(title, item, filters, auctions?.TotalCount, auctions?.Items ?? []);
+            var all = FilterNames.Describe(filters, new Dictionary<string, long>());
+            var shown = all.Count <= MaxShownFilters ? all
+                : FilterNames.MostValuable(FilterNames.Describe(filters, await GetPrices(cancellationToken)), MaxShownFilters);
+            return new(title, item, filters, shown, all.Count - shown.Count, auctions?.TotalCount, auctions?.Items ?? []);
         }
         return null;
     }
@@ -99,6 +105,20 @@ public sealed class ScreenshotSearchService
             // the link works without the preview
             logger.LogWarning(e, "Could not load auctions of {tag} for a screenshot", tag);
             return null;
+        }
+    }
+
+    private async Task<Dictionary<string, long>> GetPrices(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Get<Dictionary<string, long>>($"{apiUrl}/api/prices/neu", cancellationToken);
+        }
+        catch (HttpRequestException e)
+        {
+            // only decides which filters are shown
+            logger.LogWarning(e, "Could not load prices for the filters of a screenshot");
+            return [];
         }
     }
 

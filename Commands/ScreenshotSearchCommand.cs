@@ -72,7 +72,9 @@ public class ScreenshotSearchCommand : InteractionModuleBase
     internal static Embed CreateEmbed(ScreenshotSearchResult result)
     {
         var filters = result.Filters.Count == 0 ? "No filters found, searching for all of them."
-            : string.Join('\n', result.Filters.Select(f => $"**{f.Key.Replace('_', ' ')}**: {f.Value.Replace('_', ' ')}"));
+            : string.Join('\n', result.Shown.Select(f => $"- {f.Text}"));
+        if (result.HiddenCount > 0)
+            filters += $"\n-# and {result.HiddenCount} less valuable, the search includes them too";
         var auctions = result.TotalCount switch
         {
             null => "The auctions could not be loaded, the link still works.",

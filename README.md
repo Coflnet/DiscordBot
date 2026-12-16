@@ -122,7 +122,7 @@ that step on GitHub. Running `/issue` again would create a duplicate.
 ## Search with a screenshot
 
 Right click a message with a screenshot of an item, then Apps > `Search item on auctions`. The bot reads the
-item, reforge, enchantments, gemstones, drill parts and pet details and links the matching auction search.
+item, reforge, stars, enchantments, gemstones, unlocked slots, drill parts and pet details and links the matching auction search.
 It needs premium or higher and works with the normal tooltip and the Iconographic mod.
 
 Users can only add the command to their account, and use it in other servers and direct messages, if

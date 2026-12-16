@@ -4,7 +4,25 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 /// <param name="Type">RUBY, JADE, ... or null if it could not be recognized</param>
 internal sealed record Gem(string Quality, string? Type);
 
-/// <summary>Recognizes the applied gemstones, empty and locked slots are skipped</summary>
+/// <param name="Gems">Applied gemstones in order</param>
+/// <param name="Empty">Unlocked slots without a gemstone</param>
+/// <param name="Locked">Slots that have to be unlocked first</param>
+internal sealed record GemSlots(IReadOnlyList<Gem> Gems, int Empty, int Locked)
+{
+    internal static readonly GemSlots None = new([], 0, 0);
+    internal int Count => Gems.Count + Empty + Locked;
+
+    // slots without a gemstone only differ in how bright their symbol is
+    internal static GemSlots From(IEnumerable<(Gem? Gem, Rgb Symbol)> slots)
+    {
+        var all = slots.ToList();
+        var gems = all.Where(s => s.Gem != null).Select(s => s.Gem!).ToList();
+        var locked = all.Count(s => s.Gem == null && s.Symbol.Max < 140);
+        return new(gems, all.Count - gems.Count - locked, locked);
+    }
+}
+
+/// <summary>Recognizes the gemstone slots</summary>
 internal static class GemReader
 {
     internal const int IconSize = 16;
@@ -15,26 +33,26 @@ internal static class GemReader
     /// <param name="lines">The text of the image</param>
     /// <param name="image">The image</param>
     /// <param name="getIcon">Loads the 16x16 icon of a gem by quality and type, transparent pixels are null</param>
-    internal static async Task<List<Gem>> Read(IReadOnlyList<TooltipReader.Line> lines, TooltipImage image,
+    internal static async Task<GemSlots> Read(IReadOnlyList<TooltipReader.Line> lines, TooltipImage image,
         Func<string, string, Task<Rgb?[]?>> getIcon)
     {
-        // the whole text in front of the slots, not the stat "Gemstone Fortune: +170 [+20]"
+        // the whole text in front of the slots, not the stat "Gemstone Fortune: +170 [+20]" or a description ending with "Gemstones."
         foreach (var (line, index) in lines.Select((l, i) => (l, i)))
-            foreach (var header in line.Runs.Where(r => TextMatch.Similarity(r.Text.Split(':', '[')[0], "Gemstones") > 0.85))
+            foreach (var header in line.Runs.Where(r => TextMatch.Similarity(r.Text.Split(':', '[')[0], "Gemstones") > 0.85 && !r.Text.EndsWith('.')))
             {
                 // the normal tooltip: "Gemstones: [x] [x]", continued on the next lines if there are many
-                var gems = line.Runs.Where(r => r.X >= header.X)
+                var slots = GemSlots.From(line.Runs.Where(r => r.X >= header.X)
                     .Concat(lines.Skip(index + 1).TakeWhile(l => l.Runs[0].Text.StartsWith('[')).SelectMany(l => l.Runs))
-                    .SelectMany(r => ReadBrackets(r, image)).ToList();
-                if (gems.Count == 0 && !header.Text.Contains('['))
-                    gems = await ReadIcons(header, image, getIcon);
-                if (gems.Count > 0)
-                    return gems;
+                    .SelectMany(r => ReadBrackets(r, image)));
+                if (slots.Count == 0 && !header.Text.Contains('['))
+                    slots = GemSlots.From(await ReadIcons(header, image, getIcon));
+                if (slots.Count > 0)
+                    return slots;
             }
-        return [];
+        return GemSlots.None;
     }
 
-    private static IEnumerable<Gem> ReadBrackets(TooltipReader.Run run, TooltipImage image)
+    private static IEnumerable<(Gem? Gem, Rgb Symbol)> ReadBrackets(TooltipReader.Run run, TooltipImage image)
     {
         for (var open = run.Text.IndexOf('['); open >= 0; open = run.Text.IndexOf('[', open + 1))
         {
@@ -42,9 +60,9 @@ internal static class GemReader
             if (close < open + 2)
                 continue;
             var quality = Quality(Brightest(image, run.Columns[open].Start, run.Columns[open].End, run.Y, run.Y + 7));
+            var symbol = Brightest(image, run.Columns[open].End, run.Columns[close].Start, run.Y, run.Y + 7);
             // the bracket of an empty slot is grey
-            if (quality != null)
-                yield return new(quality, TypeOfSymbol(Brightest(image, run.Columns[open].End, run.Columns[close].Start, run.Y, run.Y + 7)));
+            yield return (quality == null ? null : new(quality, TypeOfSymbol(symbol)), symbol);
         }
     }
 
@@ -52,14 +70,14 @@ internal static class GemReader
     // color of the quality and the icon of the gem in its middle.
     private const int StarSize = 26, StarDistance = 29, MaxSlots = 6;
 
-    private static async Task<List<Gem>> ReadIcons(TooltipReader.Run header, TooltipImage image, Func<string, string, Task<Rgb?[]?>> getIcon)
+    private static async Task<List<(Gem? Gem, Rgb Symbol)>> ReadIcons(TooltipReader.Run header, TooltipImage image, Func<string, string, Task<Rgb?[]?>> getIcon)
     {
-        var gems = new List<Gem>();
+        var slots = new List<(Gem?, Rgb)>();
         int top = header.Y + header.Height + 1, bottom = Math.Min(image.Height, top + StarSize + 8);
         var center = (header.X + header.End) / 2;
         int left = Math.Max(0, center - MaxSlots * StarDistance / 2), right = Math.Min(image.Width, center + MaxSlots * StarDistance / 2);
         if (bottom - top < StarSize || right <= left)
-            return gems;
+            return slots;
 
         var area = from y in Enumerable.Range(top, bottom - top) from x in Enumerable.Range(left, right - left) select (x, y);
         var background = area.GroupBy(p => image[p.x, p.y]).MaxBy(g => g.Count())!.Key;
@@ -67,9 +85,13 @@ internal static class GemReader
         // below the stars follows a separator, they are the first block
         var firstRow = Enumerable.Range(top, bottom - top).FirstOrDefault(y => Enumerable.Range(left, right - left).Any(x => IsStar(x, y)), -1);
         if (firstRow < 0 || firstRow + StarSize - 2 > image.Height)
-            return gems;
+            return slots;
         var columns = Enumerable.Range(left, right - left).Where(x => Enumerable.Range(firstRow, StarSize - 2).Any(y => IsStar(x, y))).ToList();
-        var count = (int)Math.Round((columns[^1] - columns[0] + 1 + StarDistance - StarSize) / (double)StarDistance);
+        var distance = columns[^1] - columns[0] + 1 + StarDistance - StarSize;
+        var count = (int)Math.Round(distance / (double)StarDistance);
+        // something else if the stars would not fill the row
+        if (Math.Abs(distance - count * StarDistance) > 2)
+            return slots;
         for (var slot = 0; slot < count; slot++)
         {
             int x = (columns[0] + columns[^1] + 1 - (count * StarDistance - (StarDistance - StarSize))) / 2 + slot * StarDistance, y = firstRow - 1;
@@ -90,10 +112,11 @@ internal static class GemReader
                     (best, bestType) = (difference, type);
             }
             // an empty slot is as grey as the star of a rough gem, but has no icon in color
-            if (bestType != null || quality != "ROUGH")
-                gems.Add(new(quality, bestType));
+            var icons = (StarSize - IconSize) / 2;
+            slots.Add((bestType == null && quality == "ROUGH" ? null : new(quality, bestType),
+                Brightest(image, x + icons, x + icons + IconSize, y + icons, y + icons + IconSize)));
         }
-        return gems;
+        return slots;
     }
 
     /// <returns>0 for the same icon, up to 1 for something entirely different</returns>

@@ -32,6 +32,8 @@ public sealed class ScreenshotSearchTests
         ["amber0Gem"] = [.. Qualities],
         ["jade0Gem"] = [.. Qualities],
         ["PerfectGemsCount"] = ["0", "5"],
+        ["UnlockedSlots"] = ["0", "5"],
+        ["UnlockedSlotsMatch"] = ["Any", "JADE_0", "TAG_String: \"JADE_0\"", "None"],
         ["DrillPartEngine"] = ["None", "AMBER_POLISHED_DRILL_ENGINE"]
     };
 
@@ -48,7 +50,7 @@ public sealed class ScreenshotSearchTests
 
     private static Dictionary<string, string> Filters(string title, string tier, string prefix, Dictionary<string, List<string>> options,
         IReadOnlyList<Gem> gems, params TooltipReader.Line[] lines)
-        => TooltipFilters.Create(new("", "", tier, prefix), title, lines, gems, options);
+        => TooltipFilters.Create(new("", "", tier, prefix), title, lines, new(gems, 0, 0), null, options);
 
     [TestCase("square-font.png")]
     [TestCase("cropped.png")]
@@ -78,9 +80,40 @@ public sealed class ScreenshotSearchTests
             ["lapidary"] = "5",
             ["looting_new"] = "6",
             ["prismatic"] = "5",
-            ["amber0Gem"] = "PERFECT"
+            ["amber0Gem"] = "PERFECT",
+            // only jade, amber never has to be unlocked
+            ["UnlockedSlots"] = "1"
         }));
         Assert.That(result.TotalCount, Is.EqualTo(1));
+        Assert.That(result.Shown.Select(s => s.Text), Is.EqualTo(new[] { "Fleet reforge", "Recombobulated", "Flowstate 3", "Compact 10",
+            "Efficiency 10", "Experience 4", "Fortune 4", "Lapidary 5", "Looting 6", "Prismatic 5", "Perfect Amber gem", "1 unlocked gem slot" }));
+    }
+
+    [TestCase("locked-slots.png", null)]
+    [TestCase("unlocked-slots.png", "2")]
+    public async Task TellsLockedAndUnlockedSlotsApart(string file, string? unlocked)
+    {
+        var result = await Service().Search(Screenshot(file), default);
+
+        Assert.That(result?.Item.Tag, Is.EqualTo("FLAMING_CHESTPLATE"));
+        Assert.That(result!.Filters.GetValueOrDefault("UnlockedSlots"), Is.EqualTo(unlocked));
+        Assert.That(result.Filters, Has.Count.EqualTo(unlocked == null ? 0 : 1));
+    }
+
+    [Test]
+    public async Task ReadsStarsAndShiftedRarity()
+    {
+        var result = await Service().Search(Screenshot("fishing-rod.png"), default);
+
+        Assert.That(result?.Item.Tag, Is.EqualTo("HELLFIRE_ROD"));
+        Assert.That(result!.Filters, Is.EquivalentTo(new Dictionary<string, string>
+        {
+            // five pink stars
+            ["Stars"] = "10",
+            ["Recombobulated"] = "true",
+            ["aquamarine0Gem"] = "PERFECT",
+            ["aquamarine1Gem"] = "PERFECT"
+        }));
     }
 
     [Test]
@@ -117,7 +150,7 @@ public sealed class ScreenshotSearchTests
         TooltipReader.Line[] lines = [new([At("Someone joined the lobby", 5, 10)]), new([At("Buy some items here", 5, 20)]), new([At("More chat", 5, 30)]),
             new([At("Chat next to it", 5, 100), At("Jasper Drill X", 200, 100)]), new([At("Damage: +75", 200, 122)]), new([At("EPIC DRILL", 200, 142)])];
 
-        Assert.That(TooltipFilters.NameCandidates(lines).First(), Is.EqualTo("Jasper Drill X"));
+        Assert.That(TooltipFilters.NameCandidates(lines).First().Name, Is.EqualTo("Jasper Drill X"));
     }
 
     [Test]
@@ -184,23 +217,24 @@ public sealed class ScreenshotSearchTests
     [Test]
     public async Task ReadsGemIconsOfMod()
     {
-        const int scale = 2, width = 150, height = 80, top = 25;
+        const int scale = 2, width = 180, height = 80, top = 25;
         var icons = new Dictionary<string, Rgb?[]>
         {
             ["PERFECT_AMBER"] = Icon(new(250, 150, 20), (x, y) => Math.Abs(x - 8) + Math.Abs(y - 8) < 7),
-            ["FINE_JADE"] = Icon(new(60, 220, 60), (x, y) => x > 3 && x < 12 && y > 1 && y < 14)
+            ["FINE_JADE"] = Icon(new(60, 220, 60), (x, y) => x > 3 && x < 12 && y > 1 && y < 14),
+            ["EMPTY"] = Icon(new(220, 220, 220), (x, y) => x > 3 && x < 12 && y > 3 && y < 12),
+            ["LOCKED"] = Icon(new(110, 110, 110), (x, y) => x > 3 && x < 12 && y > 3 && y < 12)
         };
         var cells = Enumerable.Repeat(new Rgb(20, 10, 30), width * height).ToArray();
-        // an empty slot in the middle
-        (Rgb Star, string? Icon)[] slots = [(new(176, 80, 0), "PERFECT_AMBER"), (new(90, 90, 90), null), (new(30, 60, 190), "FINE_JADE")];
+        (Rgb Star, string Icon)[] slots = [(new(176, 80, 0), "PERFECT_AMBER"), (new(120, 120, 120), "EMPTY"), (new(30, 60, 190), "FINE_JADE"), (new(60, 60, 60), "LOCKED")];
         for (var slot = 0; slot < slots.Length; slot++)
         {
             var left = width / 2 - (slots.Length * 29 - 3) / 2 + slot * 29;
             for (var i = 0; i < 26; i++)
                 foreach (var (x, y) in new[] { (0, i), (25, i), (i, 1), (i, 24) })
                     cells[(top + y) * width + left + x] = slots[slot].Star;
-            for (var i = 0; i < 256 && slots[slot].Icon != null; i++)
-                if (icons[slots[slot].Icon!][i] is { } color)
+            for (var i = 0; i < 256; i++)
+                if (icons[slots[slot].Icon][i] is { } color)
                     cells[(top + 5 + i / 16) * width + left + 5 + i % 16] = color;
         }
         var pixels = new byte[width * height * scale * scale * 3];
@@ -211,10 +245,14 @@ public sealed class ScreenshotSearchTests
         var image = TooltipImage.FromPixels(pixels, width * scale, height * scale);
         var headline = new TooltipReader.Line([new("Gemstones", width / 2 - 25, width / 2 + 25, 10, 8, 9, 100) { Columns = [] }]);
 
-        var gems = await GemReader.Read([headline], image, (quality, type) => Task.FromResult(icons.GetValueOrDefault($"{quality}_{type}")));
+        var found = await GemReader.Read([headline], image, (quality, type) => Task.FromResult(icons.GetValueOrDefault($"{quality}_{type}")));
 
         Assert.That(image.Scale, Is.EqualTo(scale).Within(0.01));
-        Assert.That(gems, Is.EqualTo(new[] { new Gem("PERFECT", "AMBER"), new Gem("FINE", "JADE") }));
+        Assert.That(found.Gems, Is.EqualTo(new[] { new Gem("PERFECT", "AMBER"), new Gem("FINE", "JADE") }));
+        Assert.That((found.Empty, found.Locked), Is.EqualTo((1, 1)));
+        // end of a description
+        var description = new TooltipReader.Line([headline.Runs[0] with { Text = "Gemstones." }]);
+        Assert.That((await GemReader.Read([description], image, (_, _) => Task.FromResult<Rgb?[]?>(null))).Count, Is.Zero);
     }
 
     private static Rgb?[] Icon(Rgb color, Func<int, int, bool> isFilled)
@@ -249,10 +287,56 @@ public sealed class ScreenshotSearchTests
     public void LongLinksAreOnlyInTheTitle()
     {
         var filters = Enumerable.Range(0, 40).ToDictionary(i => $"some_long_enchantment{i}", _ => "10");
-        var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), filters, 0, []);
+        var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), filters, [], 0, 0, []);
 
         Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Url, Has.Length.GreaterThan(512));
         Assert.That(((ActionRowComponent)ScreenshotSearchCommand.CreateButtons(result).Components.Single()).Components, Has.Count.EqualTo(1));
+    }
+
+    [TestCase("looting_new", "Looting 5", "LOOTING_NEW")]
+    [TestCase("ultimate_one_for_all", "One For All 5", "ULTIMATE_ONE_FOR_ALL")]
+    [TestCase("ultimate_wise", "Ultimate Wise 5", "ULTIMATE_WISE")]
+    [TestCase("ManaStealEnchant", "Mana Steal 5", "MANA_STEAL")]
+    [TestCase("gravity", "Gravity 5", "DRAGON_HUNTER")]
+    [TestCase("dragon_hunter", "Gravity 5", "DRAGON_HUNTER")]
+    [TestCase("bane_of_arthropods", "Bane of Arthropods 5", "BANE_OF_ARTHROPODS")]
+    [TestCase("prismatic", "Prismatic 5", "PRISTINE")]
+    public void EnchantmentNamesAndPrices(string filter, string text, string tag)
+        => Assert.That(FilterNames.Describe(new Dictionary<string, string> { [filter] = "5" }, new Dictionary<string, long> { [tag + ";5"] = 7 }),
+            Is.EqualTo(new[] { new FilterNames.Entry(text, 7) }));
+
+    [Test]
+    public void GemsAreCombinedAndMostValuableIsKept()
+    {
+        var filters = new Dictionary<string, string>
+        {
+            ["Reforge"] = "fleet",
+            ["fortune"] = "4",
+            ["compact"] = "10",
+            ["efficiency"] = "10",
+            ["dragon_hunter"] = "5",
+            ["amber0Gem"] = "PERFECT",
+            ["mining0Gem"] = "PERFECT",
+            ["mining0GemType"] = "AMBER"
+        };
+        var prices = new Dictionary<string, long>
+        {
+            ["FORTUNE;4"] = 10, ["COMPACT;1"] = 400, ["SIL_EX"] = 300, ["DRAGON_HUNTER;6"] = 900, ["PERFECT_AMBER_GEM"] = 1000
+        };
+
+        var all = FilterNames.Describe(filters, prices);
+
+        Assert.That(FilterNames.MostValuable(all, 5), Is.EqualTo(new FilterNames.Entry[]
+            { new("Fleet reforge", null), new("2x Perfect Amber gem", 2000), new("Efficiency 10", 1500), new("Compact 10", 400), new("Fortune 4", 10) }));
+    }
+
+    [Test]
+    public void ReplyTellsHowManyFiltersAreHidden()
+    {
+        var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), new Dictionary<string, string> { ["looting_new"] = "5" },
+            [new("Looting 5", 1)], 18, 0, []);
+
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.StartWith("- Looting 5\n-# and 18 less valuable"));
     }
 
     private static ScreenshotSearchService Service()
@@ -261,7 +345,7 @@ public sealed class ScreenshotSearchTests
         return new(new FakeApi(), configuration, NullLogger<ScreenshotSearchService>.Instance);
     }
 
-    /// <summary>Knows two items and the filters of the drill</summary>
+    /// <summary>Knows the items of the screenshots and some of their filters</summary>
     private sealed class FakeApi : HttpMessageHandler, IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(this, false);
@@ -273,6 +357,22 @@ public sealed class ScreenshotSearchTests
             {
                 "/api/item/search/Rift Prism" => new[] { new { name = "Rift Prism", id = "RIFT_PRISM", type = "item", tier = "RARE" } },
                 "/api/item/search/Jasper Drill X" => new[] { new { name = "Jasper Drill X", id = "GEMSTONE_DRILL_4", type = "item", tier = "EPIC" } },
+                "/api/item/search/Flaming Chestplate" => new[] { new { name = "Flaming Chestplate", id = "FLAMING_CHESTPLATE", type = "item", tier = "RARE" } },
+                "/api/item/search/Hellfire Rod" => new[] { new { name = "Hellfire Rod", id = "HELLFIRE_ROD", type = "item", tier = "LEGENDARY" } },
+                "/api/filter/options?itemTag=FLAMING_CHESTPLATE" => new[]
+                {
+                    new { name = "UnlockedSlots", options = new[] { "0", "5" } },
+                    new { name = "UnlockedSlotsMatch", options = new[] { "Any", "AQUAMARINE_0", "AQUAMARINE_0,COMBAT_0", "None" } },
+                    new { name = "aquamarine0Gem", options = Qualities },
+                    new { name = "combat0Gem", options = Qualities }
+                },
+                "/api/filter/options?itemTag=HELLFIRE_ROD" => new[]
+                {
+                    new { name = "Stars", options = new[] { "0", "10" } },
+                    new { name = "Recombobulated", options = new[] { "true", "false" } },
+                    new { name = "aquamarine0Gem", options = Qualities },
+                    new { name = "aquamarine1Gem", options = Qualities }
+                },
                 "/api/filter/options?itemTag=RIFT_PRISM" => new[] { new { name = "Recombobulated", options = new[] { "true", "false" } } },
                 "/api/filter/options?itemTag=GEMSTONE_DRILL_4" => DrillOptions.Select(o => new { name = o.Key, options = o.Value }),
                 _ when url.StartsWith("/api/item/search/") => Array.Empty<object>(),

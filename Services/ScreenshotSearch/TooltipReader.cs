@@ -33,6 +33,18 @@ internal static class TooltipReader
     internal static List<Line> Read(TooltipImage image)
     {
         var runs = new List<Run>();
+        ReadAll(image, runs);
+        var lines = SelectBest(runs);
+        if (lines.SelectMany(l => l.Runs).Any(r => TooltipFilters.RarityOf(r) != null))
+            return lines;
+        // the rarity of recombobulated items can be shifted by a part of a game pixel
+        ReadAll(image.Shifted(1 / 3d), runs);
+        ReadAll(image.Shifted(2 / 3d), runs);
+        return SelectBest(runs);
+    }
+
+    private static void ReadAll(TooltipImage image, List<Run> runs)
+    {
         foreach (var isText in TextColors)
         {
             var ink = new bool[image.Width, image.Height];
@@ -43,7 +55,10 @@ internal static class TooltipReader
                 for (var y = 0; y <= image.Height - font.Height; y++)
                     ReadRow(ink, image.Width, image.Height, y, font, runs);
         }
+    }
 
+    private static List<Line> SelectBest(List<Run> runs)
+    {
         // the same text is found with several limits and slightly shifted, the best reading wins
         var accepted = new List<Run>();
         foreach (var run in runs.Where(r => r.Glyphs > 1).OrderByDescending(r => r.Score))

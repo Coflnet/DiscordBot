@@ -35,15 +35,15 @@ internal static class TooltipFilters
     };
 
     /// <summary>Lines that could be the name of the item, the most likely first</summary>
-    internal static IEnumerable<string> NameCandidates(IReadOnlyList<TooltipReader.Line> lines)
+    internal static IEnumerable<(string Name, TooltipReader.Run Run)> NameCandidates(IReadOnlyList<TooltipReader.Line> lines)
     {
         var runs = lines.SelectMany(l => l.Runs).Where(r => r.Height == PixelFont.Default.Height).ToList();
         // a screenshot of the whole window has other text above, the rarity shows where the tooltip is
         return lines.SelectMany(l => l.Runs).Where(r => RarityOf(r) != null).Select(r => FindTitle(r, runs))
             .Concat(lines.Where(l => l.Runs[0].Height == PixelFont.Default.Height).Take(3).Select(l => l.Runs.MaxBy(r => r.Score)))
             // an icon in front of the name can look like a symbol
-            .Select(r => r == null ? "" : Regex.Replace(r.Text, @"^[^\p{L}\[]+", ""))
-            .Where(t => t.Count(char.IsLetter) >= 4 && !t.Contains(':')).Distinct().Take(5);
+            .OfType<TooltipReader.Run>().Select(r => (Name: Regex.Replace(r.Text, @"^[^\p{L}\[]+", ""), r))
+            .Where(t => t.Name.Count(char.IsLetter) >= 4 && !t.Name.Contains(':')).DistinctBy(t => t.Name).Take(5);
     }
 
     private static TooltipReader.Run? FindTitle(TooltipReader.Run rarity, List<TooltipReader.Run> runs)
@@ -62,7 +62,8 @@ internal static class TooltipFilters
         return title;
     }
 
-    private static string? RarityOf(TooltipReader.Run run) => Rarities.OrderByDescending(r => r.Length)
+    /// <returns>The rarity the text starts with, null if it is something else</returns>
+    internal static string? RarityOf(TooltipReader.Run run) => Rarities.OrderByDescending(r => r.Length)
         .FirstOrDefault(r => run.Text == r || run.Text.StartsWith(r + " ", StringComparison.Ordinal));
 
     internal static (string Name, int Level)? ParsePet(string name)
@@ -71,16 +72,20 @@ internal static class TooltipFilters
     /// <param name="item">The item the tooltip belongs to</param>
     /// <param name="title">Name line of the tooltip</param>
     /// <param name="lines">All text</param>
-    /// <param name="gems">Applied gems in order</param>
+    /// <param name="slots">Gemstone slots</param>
+    /// <param name="stars">Upgrade stars behind the name</param>
     /// <param name="options">Filters available for the item and their values</param>
     internal static Dictionary<string, string> Create(TooltipItem item, string title, IReadOnlyList<TooltipReader.Line> lines,
-        IReadOnlyList<Gem> gems, IReadOnlyDictionary<string, List<string>> options)
+        GemSlots slots, string? stars, IReadOnlyDictionary<string, List<string>> options)
     {
         var filters = new Dictionary<string, string>();
         AddReforge(item, options, filters);
         AddRarity(item, title, lines, options, filters);
+        if (stars != null && options.ContainsKey("Stars"))
+            filters["Stars"] = stars;
         AddEnchantments(lines, options, filters);
-        AddGems(gems, options, filters);
+        AddGems(slots.Gems, options, filters);
+        AddUnlockedSlots(slots, options, filters);
         foreach (var part in PartFilters.Where(options.ContainsKey))
             if (lines.SelectMany(l => l.Runs).Select(r => FindPart(r.Text, options[part])).FirstOrDefault(p => p != null) is { } found)
                 filters[part] = found;
@@ -158,11 +163,31 @@ internal static class TooltipFilters
     private static IEnumerable<string> EnchantmentNames(string filter)
     {
         const string ultimate = "ultimate_";
-        yield return Regex.Replace(filter, "(Enchant|_new)$", "");
+        yield return Regex.Replace(Regex.Replace(filter, "(Enchant|_new)$", ""), "(?<=[a-z])(?=[A-Z])", "_");
         if (filter.StartsWith(ultimate, StringComparison.Ordinal))
             yield return filter[ultimate.Length..];
         if (RenamedEnchantments.TryGetValue(filter, out var name))
             yield return name;
+    }
+
+    /// <summary>Name as shown in the game, "looting_new" is "Looting" and "ultimate_flowstate" is "Flowstate"</summary>
+    internal static string EnchantmentTitle(string filter)
+    {
+        if (RenamedEnchantments.TryGetValue(filter, out var name))
+            return name;
+        var names = EnchantmentNames(filter).ToList();
+        // the only ones that keep the word
+        return FilterNames.Title(filter is "ultimate_wise" or "ultimate_jerry" ? names[0] : names[^1]);
+    }
+
+    /// <summary>Id of the enchantment in the prices, these still use the old names</summary>
+    internal static string EnchantmentTag(string filter)
+    {
+        if (filter == "prismatic")
+            return "PRISTINE";
+        var renamed = RenamedEnchantments.FirstOrDefault(r => TextMatch.Normalize(r.Value) == TextMatch.Normalize(filter)).Key;
+        // ExperienceEnchant, ManaStealEnchant
+        return (renamed ?? Regex.Replace(Regex.Replace(filter, "Enchant$", ""), "(?<=[a-z])(?=[A-Z])", "_")).ToUpperInvariant();
     }
 
     private static void AddGems(IReadOnlyList<Gem> gems, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
@@ -184,6 +209,21 @@ internal static class TooltipFilters
         foreach (var (quality, filter) in new[] { ("PERFECT", "PerfectGemsCount"), ("FLAWLESS", "FlawlessGemsCount") })
             if (withoutSlot.Any(g => g.Quality == quality) && options.ContainsKey(filter))
                 filters[filter] = gems.Count(g => g.Quality == quality).ToString();
+    }
+
+    private static void AddUnlockedSlots(GemSlots slots, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)
+    {
+        // a gemstone already needs an unlocked slot
+        if (slots.Empty == 0 || !options.ContainsKey("UnlockedSlots") || !options.TryGetValue("UnlockedSlotsMatch", out var combinations))
+            return;
+        // the number does not include slots that never have to be unlocked, like amber on drills: they are on no item
+        // in the list of unlocked slots, and there are more slots than anyone unlocked
+        var neverUnlocked = options.Keys.Where(k => Regex.IsMatch(k, @"^[a-z]+\dGem$"))
+            .Count(k => !combinations.Any(c => c.Contains(Regex.Replace(k[..^3], @"(\d)$", "_$1"), StringComparison.OrdinalIgnoreCase)));
+        var mostUnlocked = combinations.Max(c => c.Count(l => l == '_' && !c.StartsWith("TAG", StringComparison.Ordinal)));
+        var unlocked = slots.Gems.Count + slots.Empty - Math.Clamp(slots.Count - mostUnlocked, 0, neverUnlocked);
+        if (unlocked > 0)
+            filters["UnlockedSlots"] = unlocked.ToString();
     }
 
     private static string? FindSlot(string type, IReadOnlyDictionary<string, List<string>> options, Dictionary<string, string> filters)

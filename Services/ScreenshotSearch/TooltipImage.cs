@@ -41,13 +41,23 @@ internal sealed class TooltipImage
 
     internal Rgb this[int x, int y] => cells[y * Width + x];
 
-    private TooltipImage(Rgb[] cells, int width, double scale)
+    private readonly byte[] rgb;
+    private readonly int pixelWidth, pixelHeight;
+    private readonly double startX, startY, scaleY;
+
+    private TooltipImage(byte[] rgb, int width, int height, double startX, double startY, double scaleX, double scaleY)
     {
-        this.cells = cells;
-        Width = width;
-        Height = cells.Length / width;
-        Scale = scale;
+        (this.rgb, pixelWidth, pixelHeight, this.startX, this.startY, Scale, this.scaleY) = (rgb, width, height, startX, startY, scaleX, scaleY);
+        Width = (int)((width - startX) / scaleX);
+        Height = (int)((height - startY) / scaleY);
+        cells = new Rgb[Width * Height];
+        for (var row = 0; row < Height; row++)
+            for (var column = 0; column < Width; column++)
+                cells[row * Width + column] = Sample(rgb, width, startX + column * scaleX, startY + row * scaleY, scaleX, scaleY);
     }
+
+    /// <summary>The same image with the grid moved right by a part of a game pixel, text behind some symbols is not aligned</summary>
+    internal TooltipImage Shifted(double part) => new(rgb, pixelWidth, pixelHeight, startX + part * Scale, startY, Scale, scaleY);
 
     /// <returns>null if the data is not a png or jpeg or too large</returns>
     internal static TooltipImage? Load(byte[] data)
@@ -82,14 +92,7 @@ internal sealed class TooltipImage
         if (Math.Abs(scaleX - scaleY) > scaleX * 0.03)
             (scaleX, startX, scaleY, startY) = (1, 0, 1, 0);
 
-        var columns = (int)((width - startX) / scaleX);
-        var rows = (int)((height - startY) / scaleY);
-        var cells = new Rgb[columns * rows];
-        for (var row = 0; row < rows; row++)
-            for (var column = 0; column < columns; column++)
-                cells[row * columns + column] = Sample(rgb, width,
-                    startX + column * scaleX, startY + row * scaleY, scaleX, scaleY);
-        return new(cells, columns, scaleX);
+        return new(rgb, width, height, startX, startY, scaleX, scaleY);
     }
 
     private static int Edge(byte[] rgb, int a, int b)
