@@ -127,7 +127,9 @@ with only the most valuable ones. Counters (kills, price paid, logs cut, ...) ar
 Not on the tooltip and therefore never used: base stat boost, item and boss tier, wood singularity, raffle year, which
 stat was enriched, owners of cakes, creation time and the color of armor without advanced tooltips (F3 + H).
 The number of master stars can only be read with a GUI scale of 2 or higher.
-It needs premium or higher and works with the normal tooltip and the Iconographic mod.
+It needs premium or higher and works with the normal tooltip, the Iconographic mod and items on SkyCrypt (default theme).
+SkyCrypt uses the font Montserrat (SIL Open Font License 1.1, https://github.com/JulietaUla/Montserrat), the bot has an image
+of its letters.
 
 `/screenshot-search-settings` changes what counts as valuable: `min-craft-cost` (default 0) ignores everything that adds
 that many coins or less, reforges and enchantments without a market price like those from the enchanting table count as 0.

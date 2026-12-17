@@ -31,9 +31,9 @@ internal static class GemReader
     private const double GreySaturation = 0.27;
 
     /// <param name="lines">The text of the image</param>
-    /// <param name="image">The image</param>
+    /// <param name="image">The image, null if it has no icons</param>
     /// <param name="getIcon">Loads the 16x16 icon of a gem by quality and type, transparent pixels are null</param>
-    internal static async Task<GemSlots> Read(IReadOnlyList<TooltipReader.Line> lines, TooltipImage image,
+    internal static async Task<GemSlots> Read(IReadOnlyList<TooltipReader.Line> lines, TooltipImage? image,
         Func<string, string, Task<Rgb?[]?>> getIcon)
     {
         // the whole text in front of the slots, not the stat "Gemstone Fortune: +170 [+20]" or a description ending with "Gemstones."
@@ -43,8 +43,8 @@ internal static class GemReader
                 // the normal tooltip: "Gemstones: [x] [x]", continued on the next lines if there are many
                 var slots = GemSlots.From(line.Runs.Where(r => r.X >= header.X)
                     .Concat(lines.Skip(index + 1).TakeWhile(l => l.Runs[0].Text.StartsWith('[')).SelectMany(l => l.Runs))
-                    .SelectMany(r => ReadBrackets(r, image)));
-                if (slots.Count == 0 && !header.Text.Contains('['))
+                    .SelectMany(ReadBrackets));
+                if (slots.Count == 0 && image != null && !header.Text.Contains('['))
                     slots = GemSlots.From(await ReadIcons(header, image, getIcon));
                 if (slots.Count > 0)
                     return slots;
@@ -52,15 +52,15 @@ internal static class GemReader
         return GemSlots.None;
     }
 
-    private static IEnumerable<(Gem? Gem, Rgb Symbol)> ReadBrackets(TooltipReader.Run run, TooltipImage image)
+    private static IEnumerable<(Gem? Gem, Rgb Symbol)> ReadBrackets(TooltipReader.Run run)
     {
         for (var open = run.Text.IndexOf('['); open >= 0; open = run.Text.IndexOf('[', open + 1))
         {
             var close = run.Text.IndexOf(']', open);
             if (close < open + 2)
                 continue;
-            var quality = Quality(Brightest(image, run.Columns[open].Start, run.Columns[open].End, run.Y, run.Y + 7));
-            var symbol = Brightest(image, run.Columns[open].End, run.Columns[close].Start, run.Y, run.Y + 7);
+            var quality = Quality(run.Colors[open]);
+            var symbol = run.Colors.Skip(open + 1).Take(close - open - 1).MaxBy(c => c.Max);
             // the bracket of an empty slot is grey
             yield return (quality == null ? null : new(quality, TypeOfSymbol(symbol)), symbol);
         }

@@ -47,7 +47,7 @@ public class ScreenshotSearchCommand : InteractionModuleBase
         var url = FindImage(message);
         if (url == null)
         {
-            await FollowupAsync("There is no png or jpg image attached to this message.", ephemeral: true);
+            await FollowupAsync("There is no png, jpg or webp image attached to this message.", ephemeral: true);
             return;
         }
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -92,7 +92,7 @@ public class ScreenshotSearchCommand : InteractionModuleBase
 
     internal static string? FindImage(IMessage message)
         => message.Attachments.Concat((message as IUserMessage)?.ForwardedMessages?.SelectMany(f => f.Message.Attachments) ?? [])
-            .FirstOrDefault(a => a.ContentType is "image/png" or "image/jpeg" && GithubCommands.IsPublicIssueImage(a.Size, a.ContentType, a.Url))?.Url;
+            .FirstOrDefault(a => a.ContentType is "image/png" or "image/jpeg" or "image/webp" && GithubCommands.IsPublicIssueImage(a.Size, a.ContentType, a.Url))?.Url;
 
     internal static Embed CreateEmbed(ScreenshotSearchResult result)
     {

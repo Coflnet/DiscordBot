@@ -1,5 +1,3 @@
-using StbImageSharp;
-
 namespace Coflnet.DiscordBot.ScreenshotSearch;
 
 internal readonly record struct Rgb(byte R, byte G, byte B)
@@ -28,7 +26,6 @@ internal readonly record struct Rgb(byte R, byte G, byte B)
 /// </summary>
 internal sealed class TooltipImage
 {
-    internal const int MaxPixels = 16_000_000;
     private const int MinEdge = 40;
     private const double MinScale = 1.5, MaxScale = 12;
     /// <summary>Text of other sizes has a lot of edges off the grid, real grids score 0.7 and up</summary>
@@ -67,20 +64,6 @@ internal sealed class TooltipImage
             return default;
         var i = (row * pixelWidth + column) * 3;
         return new(rgb[i], rgb[i + 1], rgb[i + 2]);
-    }
-
-    /// <returns>null if the data is not a png or jpeg or too large</returns>
-    internal static TooltipImage? Load(byte[] data)
-    {
-        // the header is checked first, a tiny file can unpack to gigabytes
-        using (var stream = new MemoryStream(data))
-        {
-            var info = ImageInfo.FromStream(stream);
-            if (info == null || (long)info.Value.Width * info.Value.Height > MaxPixels)
-                return null;
-        }
-        var image = ImageResult.FromMemory(data, ColorComponents.RedGreenBlue);
-        return FromPixels(image.Data, image.Width, image.Height);
     }
 
     internal static TooltipImage FromPixels(byte[] rgb, int width, int height)

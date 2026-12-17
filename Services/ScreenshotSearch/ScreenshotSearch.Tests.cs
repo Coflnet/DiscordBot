@@ -19,6 +19,7 @@ public sealed class ScreenshotSearchTests
         ["Reforge"] = ["Any", "None", "fleet", "heated"],
         ["Rarity"] = ["EPIC", "LEGENDARY"],
         ["Recombobulated"] = ["true", "false"],
+        ["Stars"] = ["0", "10"],
         ["ultimate_flowstate"] = ["0", "3"],
         ["compact"] = ["0", "10"],
         ["efficiency"] = ["0", "10"],
@@ -94,6 +95,30 @@ public sealed class ScreenshotSearchTests
         Assert.That(result.HiddenCount, Is.EqualTo(10));
         // 20% below the median, the undercut of the user
         Assert.That((result.Lowball!.Price, result.Lowball.SettingsLoaded), Is.EqualTo((40_000_000, true)));
+    }
+
+    [Test]
+    public async Task ReadsSkyCrypt()
+    {
+        // a made up item, drawn with the fonts and colors of the website
+        var result = await Service().Search(Screenshot("skycrypt.webp"), "7", new(), default);
+
+        Assert.That(result?.Item.Tag, Is.EqualTo("GEMSTONE_DRILL_4"));
+        Assert.That(result!.Filters, Is.EquivalentTo(new Dictionary<string, string>
+        {
+            ["Reforge"] = "fleet",
+            ["Stars"] = "8",
+            ["Recombobulated"] = "true",
+            ["ultimate_flowstate"] = "3",
+            ["compact"] = "10",
+            ["efficiency"] = "10",
+            ["ExperienceEnchant"] = "4",
+            ["fortune"] = "4",
+            ["lapidary"] = "5",
+            ["prismatic"] = "5",
+            ["amber0Gem"] = "PERFECT",
+            ["jade0Gem"] = "FLAWLESS"
+        }));
     }
 
     [TestCase("locked-slots.png", null)]
@@ -300,6 +325,7 @@ public sealed class ScreenshotSearchTests
             ("ForwardedMessages", new List<MessageSnapshot> { RetentionTestSupport.Snapshot(Message(Attachment("image/png"))) }));
 
         Assert.That(ScreenshotSearchCommand.FindImage(Message(Attachment("text/plain"), Attachment("image/png"))), Is.EqualTo(url));
+        Assert.That(ScreenshotSearchCommand.FindImage(Message(Attachment("image/webp"))), Is.EqualTo(url));
         Assert.That(ScreenshotSearchCommand.FindImage(forward), Is.EqualTo(url));
         Assert.That(ScreenshotSearchCommand.FindImage(Message(Attachment("video/mp4"))), Is.Null);
     }

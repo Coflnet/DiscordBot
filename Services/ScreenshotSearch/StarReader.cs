@@ -4,7 +4,8 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 internal static class StarReader
 {
     internal const string UnknownMasterStars = "6-10";
-    private const int StarsPerColor = 5, MaxGap = 18, Height = 16, NumberSize = 15;
+    private const int StarsPerColor = 5, MaxGap = 18, Height = 16;
+    internal const int NumberSize = 15;
 
     // the symbols of the numbers 1 to 5 in a filled circle, two characters are one game pixel (GNU Unifont)
     internal static readonly string[] Numbers =
@@ -128,9 +129,16 @@ internal static class StarReader
         }
         if (colors.Count == 0)
             return null;
+        return Value(colors, colors.Count > StarsPerColor ? ReadNumber(last, Pixel, image.Scale) : null);
+    }
+
+    /// <param name="colors">Color of each star</param>
+    /// <param name="number">Number of master stars, null if it is not known</param>
+    internal static string Value(List<Rgb> colors, int? number)
+    {
         // five stars and a number for the master stars
         if (colors.Count > StarsPerColor)
-            return ReadNumber(last, Pixel, image.Scale) is { } number ? (StarsPerColor + number).ToString() : UnknownMasterStars;
+            return number is { } master ? (StarsPerColor + master).ToString() : UnknownMasterStars;
         // on kuudra and fishing items the first stars change to pink for 6 to 10 and to aqua for 11 to 15
         var pink = colors.Count(c => c.Hue is > 270 and < 330);
         var aqua = colors.Count(c => c.Hue is > 160 and < 220);

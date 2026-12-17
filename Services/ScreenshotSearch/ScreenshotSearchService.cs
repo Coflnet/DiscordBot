@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using StbImageSharp;
+using SkiaSharp;
 
 namespace Coflnet.DiscordBot.ScreenshotSearch;
 
@@ -70,13 +70,15 @@ public sealed class ScreenshotSearchService
     /// <returns>null if there is no known item on the image</returns>
     internal async Task<ScreenshotSearchResult?> Search(byte[] data, string userId, ScreenshotSearchSettings settings, CancellationToken cancellationToken)
     {
-        var (image, lines) = await Task.Run(() =>
+        var (image, lines, websiteStars) = await Task.Run<(TooltipImage?, List<TooltipReader.Line>, string?)>(() =>
         {
-            var image = TooltipImage.Load(data);
-            return (image, image == null ? [] : TooltipReader.Read(image));
+            if (Pixels.Load(data) is not { } pixels)
+                return (null, [], null);
+            if (SkyCryptReader.Read(pixels) is { } tooltip)
+                return (null, tooltip.Lines, tooltip.Stars);
+            var image = TooltipImage.FromPixels(pixels.Data, pixels.Width, pixels.Height);
+            return (image, TooltipReader.Read(image), null);
         }, cancellationToken);
-        if (image == null)
-            return null;
 
         foreach (var (title, run) in TooltipFilters.NameCandidates(lines))
         {
@@ -88,7 +90,7 @@ public sealed class ScreenshotSearchService
             var slots = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, cancellationToken));
             if (slots.Count > 0)
                 item = item with { Slots = await GetSlots(item.Tag, cancellationToken) };
-            var filters = TooltipFilters.Create(item, title, lines, slots, StarReader.Read(run, image), options);
+            var filters = TooltipFilters.Create(item, title, lines, slots, image == null ? websiteStars : StarReader.Read(run, image), options);
             await AddSkin(title, lines, options, filters, cancellationToken);
             var auctionsTask = FindAuctions(item.Tag, filters, cancellationToken);
             var lowballTask = GetLowball(item, TooltipFilters.Rarity(title, lines) ?? item.Tier, filters,
@@ -260,11 +262,11 @@ public sealed class ScreenshotSearchService
         try
         {
             var data = await httpClients.CreateClient(HttpClientName).GetByteArrayAsync($"{Website}/static/icon/{name}", cancellationToken);
-            var icon = ImageResult.FromMemory(data, ColorComponents.RedGreenBlueAlpha);
-            if (icon.Width != GemReader.IconSize || icon.Height != GemReader.IconSize)
+            using var icon = SKBitmap.Decode(data);
+            if (icon == null || icon.Width != GemReader.IconSize || icon.Height != GemReader.IconSize)
                 return null;
-            return gemIcons[name] = Enumerable.Range(0, icon.Width * icon.Height).Select(i => i * 4)
-                .Select(i => icon.Data[i + 3] < 128 ? (Rgb?)null : new Rgb(icon.Data[i], icon.Data[i + 1], icon.Data[i + 2])).ToArray();
+            return gemIcons[name] = Enumerable.Range(0, icon.Width * icon.Height).Select(i => icon.GetPixel(i % icon.Width, i / icon.Width))
+                .Select(p => p.Alpha < 128 ? (Rgb?)null : new Rgb(p.Red, p.Green, p.Blue)).ToArray();
         }
         // a slow or broken icon should not break the search, the number of gems is used instead
         catch (Exception e) when (!cancellationToken.IsCancellationRequested)
