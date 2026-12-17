@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:1c547a334138af68cb39bc40ac7cb312d805818994691ac7bd4548340947a0fa AS build
 WORKDIR /build
 COPY DiscordBot.csproj DiscordBot.csproj
 RUN dotnet restore
@@ -23,7 +23,7 @@ RUN case "${TARGETARCH}" in \
     && rm /tmp/libdave.zip
 
 # Keep ICU and tzdata for Discord.Net culture handling during GUILD_AVAILABLE.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble@sha256:a84a78a01d38f9fe54058562a507c0fc24f9193625a4d3df124755a985d14d72
 RUN apt-get update \
     && apt-get install -y --only-upgrade --no-install-recommends libc6 libc-bin \
     && rm -rf /var/lib/apt/lists/*
