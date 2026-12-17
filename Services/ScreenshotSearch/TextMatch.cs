@@ -13,22 +13,23 @@ internal static class TextMatch
         a = Normalize(a);
         b = Normalize(b);
         var longest = Math.Max(a.Length, b.Length);
-        return longest == 0 ? 0 : 1 - Distance(a, b) / (double)longest;
+        return longest == 0 ? 0 : 1 - Distance(a, b) / longest;
     }
 
     internal static T? Best<T>(string text, IEnumerable<T> candidates, Func<T, string> name, double minimum = 0.8) where T : class
         => candidates.Select(c => (Candidate: c, Score: Similarity(text, name(c)))).Where(c => c.Score >= minimum)
             .OrderByDescending(c => c.Score).FirstOrDefault().Candidate;
 
-    private static int Distance(string a, string b)
+    // a letter that could not be read is only half wrong
+    private static double Distance(string a, string b)
     {
-        var previous = Enumerable.Range(0, b.Length + 1).ToArray();
+        var previous = Enumerable.Range(0, b.Length + 1).Select(i => (double)i).ToArray();
         for (var i = 1; i <= a.Length; i++)
         {
-            var current = new int[b.Length + 1];
+            var current = new double[b.Length + 1];
             current[0] = i;
             for (var j = 1; j <= b.Length; j++)
-                current[j] = Math.Min(Math.Min(current[j - 1], previous[j]) + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+                current[j] = Math.Min(Math.Min(current[j - 1], previous[j]) + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : a[i - 1] == TooltipReader.Unknown || b[j - 1] == TooltipReader.Unknown ? 0.5 : 1));
             previous = current;
         }
         return previous[b.Length];

@@ -108,7 +108,7 @@ public sealed class ScreenshotSearchService
         return null;
     }
 
-    private async Task<TooltipItem?> FindItem(string title, bool isFragged, CancellationToken cancellationToken)
+    internal async Task<TooltipItem?> FindItem(string title, bool isFragged, CancellationToken cancellationToken)
     {
         var name = TooltipFilters.ParsePet(title) is { } pet ? pet.Name + " Pet" : Regex.Replace(title, @" \(.*\)$", "");
         // charging it changes the name
@@ -121,16 +121,25 @@ public sealed class ScreenshotSearchService
             if (text.Length < 3)
                 break;
             var results = (await SearchItems(text, cancellationToken)).ToList();
+            // fragged items are called "⚚ Daedalus Blade"
             var candidates = results
-                .Select(r => (Item: r, Words: r.Name.Split(' ').Length)).Where(c => c.Words <= words.Length - skip)
-                .Where(c => TextMatch.Similarity(string.Join(' ', words[^c.Words..]), c.Item.Name) >= 0.85)
+                .Select(r => (Item: r, Name: Regex.Replace(r.Name, @"^\W+ ", "")))
+                .Select(r => (r.Item, r.Name, Words: r.Name.Split(' ').Length)).Where(c => c.Words <= words.Length - skip)
+                .Where(c => TextMatch.Similarity(string.Join(' ', words[^c.Words..]), c.Name) >= 0.85)
                 // "Strong Dragon Helmet" is an item itself, so prefer the one covering most of the name
                 .OrderByDescending(c => c.Words).ToList();
             if (candidates.Count == 0)
                 continue;
-            var (item, count) = candidates[0];
+            var (item, _, count) = candidates[0];
             if (isFragged)
                 item = results.Find(r => r.Id == "STARRED_" + item.Id) ?? item;
+            // the search can find only the fragged one
+            else if (item.Id.StartsWith("STARRED_", StringComparison.Ordinal))
+            {
+                if (candidates.Find(c => c.Item.Id == item.Id["STARRED_".Length..]).Item is not { } normal)
+                    continue;
+                item = normal;
+            }
             return new(item.Name, item.Id, item.Tier, string.Join(' ', words[..^count]));
         }
         return null;

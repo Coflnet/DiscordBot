@@ -26,6 +26,7 @@ public sealed class ScreenshotSearchTests
         ["experience"] = ["0", "10"],
         ["ExperienceEnchant"] = ["0", "5"],
         ["fortune"] = ["0", "4"],
+        ["first_strike"] = ["0", "5"],
         ["lapidary"] = ["0", "5"],
         ["looting"] = ["0", "5"],
         ["looting_new"] = ["0", "6"],
@@ -207,12 +208,13 @@ public sealed class ScreenshotSearchTests
     public void ReadsSeveralEnchantmentsPerLineAndParts()
     {
         var filters = Filters("Jasper Drill X", "EPIC", "", DrillOptions, [],
-            Line("Compact X, Fortune IV"), Line("Amber-Polished Drill Engine"), Line("Drill Engine: Not Installed"));
+            Line("Compact X. Fortune IV. Fir?t Stri?e IV"), Line("Amber-Polished Drill Engine"), Line("Drill Engine: Not Installed"));
 
         Assert.That(filters, Is.EquivalentTo(new Dictionary<string, string>
         {
             ["compact"] = "10",
             ["fortune"] = "4",
+            ["first_strike"] = "4",
             ["DrillPartEngine"] = "AMBER_POLISHED_DRILL_ENGINE"
         }));
     }
@@ -607,6 +609,16 @@ public sealed class ScreenshotSearchTests
     public void CounterInNameOfPetIsIgnored()
         => Assert.That(TooltipFilters.ParsePet("[Lvl 100] [10.4k?] Ender Dragon"), Is.EqualTo(("Ender Dragon", 100)));
 
+    [TestCase("Fabled Daedalus Blade", true, "STARRED_DAEDALUS_AXE")]
+    [TestCase("Fabled Daedalus Blade", false, "DAEDALUS_AXE")]
+    [TestCase("Daedalus Blade", true, "STARRED_DAEDALUS_AXE")]
+    public async Task FindsFraggedItem(string title, bool isFragged, string tag)
+    {
+        var item = await Service().FindItem(title, isFragged, default);
+
+        Assert.That((item?.Tag, item?.Name, item?.Prefix), Is.EqualTo((tag, isFragged ? "⚚ Daedalus Blade" : "Daedalus Blade", title.Replace("Daedalus Blade", "").Trim())));
+    }
+
     [Test]
     public void FraggedItemsHaveSymbolInColorOfTheName()
     {
@@ -714,6 +726,13 @@ public sealed class ScreenshotSearchTests
                 "/api/item/search/Rift Prism" => new[] { new { name = "Rift Prism", id = "RIFT_PRISM", type = "item", tier = "RARE" } },
                 "/api/item/search/Jasper Drill X" => new[] { new { name = "Jasper Drill X", id = "GEMSTONE_DRILL_4", type = "item", tier = "EPIC" } },
                 "/api/item/search/Flaming Chestplate" => new[] { new { name = "Flaming Chestplate", id = "FLAMING_CHESTPLATE", type = "item", tier = "RARE" } },
+                // like the real search, the reforge only finds the fragged one
+                "/api/item/search/Fabled Daedalus Blade" => new[] { new { name = "⚚ Daedalus Blade", id = "STARRED_DAEDALUS_AXE", type = "item", tier = "LEGENDARY" } },
+                "/api/item/search/Daedalus Blade" => new[]
+                {
+                    new { name = "Daedalus Blade", id = "DAEDALUS_AXE", type = "item", tier = "LEGENDARY" },
+                    new { name = "⚚ Daedalus Blade", id = "STARRED_DAEDALUS_AXE", type = "item", tier = "LEGENDARY" }
+                },
                 "/api/item/search/Hellfire Rod" => new[] { new { name = "Hellfire Rod", id = "HELLFIRE_ROD", type = "item", tier = "LEGENDARY" } },
                 "/api/filter/options?itemTag=FLAMING_CHESTPLATE" => new[]
                 {

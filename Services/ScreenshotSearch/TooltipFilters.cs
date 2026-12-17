@@ -231,7 +231,8 @@ internal static class TooltipFilters
             var start = 0;
             for (var i = 1; i < words.Length; i++)
             {
-                var level = Array.IndexOf(Romans, words[i].Replace('l', 'I').Replace('1', 'I')) + 1;
+                // the comma behind it can look like a dot when the image is scaled
+                var level = Array.IndexOf(Romans, words[i].TrimEnd('.', TooltipReader.Unknown).Replace('l', 'I').Replace('1', 'I')) + 1;
                 if (level == 0 || i == start)
                     continue;
                 var match = Enumerable.Range(Math.Max(start, i - 5), i - Math.Max(start, i - 5))
