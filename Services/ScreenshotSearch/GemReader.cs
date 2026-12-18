@@ -102,9 +102,9 @@ internal static class GemReader
                 continue;
             string? bestType = null;
             var best = 0.45;
-            foreach (var type in Types)
+            var candidates = await Task.WhenAll(Types.Select(type => getIcon(quality, type)));
+            foreach (var (type, icon) in Types.Zip(candidates))
             {
-                var icon = await getIcon(quality, type);
                 if (icon == null)
                     continue;
                 var difference = IconDifference(image, x + (StarSize - IconSize) / 2, y + (StarSize - IconSize) / 2, icon);

@@ -9,9 +9,10 @@ internal static class TextMatch
 
     /// <returns>1 for the same text, 0 if nothing matches</returns>
     internal static double Similarity(string a, string b)
+        => SimilarityNormalized(Normalize(a), Normalize(b));
+
+    internal static double SimilarityNormalized(string a, string b)
     {
-        a = Normalize(a);
-        b = Normalize(b);
         var longest = Math.Max(a.Length, b.Length);
         return longest == 0 ? 0 : 1 - Distance(a, b) / longest;
     }
@@ -23,14 +24,20 @@ internal static class TextMatch
     // a letter that could not be read is only half wrong
     private static double Distance(string a, string b)
     {
-        var previous = Enumerable.Range(0, b.Length + 1).Select(i => (double)i).ToArray();
+        var rowLength = b.Length + 1;
+        Span<double> rows = rowLength <= 64 ? stackalloc double[rowLength * 2] : new double[rowLength * 2];
+        var previous = rows[..rowLength];
+        var current = rows[rowLength..];
+        for (var j = 0; j < rowLength; j++)
+            previous[j] = j;
         for (var i = 1; i <= a.Length; i++)
         {
-            var current = new double[b.Length + 1];
             current[0] = i;
             for (var j = 1; j <= b.Length; j++)
                 current[j] = Math.Min(Math.Min(current[j - 1], previous[j]) + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : a[i - 1] == TooltipReader.Unknown || b[j - 1] == TooltipReader.Unknown ? 0.5 : 1));
+            var finished = previous;
             previous = current;
+            current = finished;
         }
         return previous[b.Length];
     }

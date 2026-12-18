@@ -16,10 +16,9 @@ internal sealed record ScreenshotSearchSettings(long MinCraftCost = 0, int MaxFi
             int.TryParse(account.Attributes?.GetValueOrDefault(MaxFiltersKey), CultureInfo.InvariantCulture, out var max) ? max : settings.MaxFilters);
     }
 
-    internal void Store(DiscordAccountInfo account)
+    internal Dictionary<string, string> ToAttributes() => new()
     {
-        account.Attributes ??= [];
-        account.Attributes[MinCraftCostKey] = MinCraftCost.ToString(CultureInfo.InvariantCulture);
-        account.Attributes[MaxFiltersKey] = MaxFilters.ToString(CultureInfo.InvariantCulture);
-    }
+        [MinCraftCostKey] = MinCraftCost.ToString(CultureInfo.InvariantCulture),
+        [MaxFiltersKey] = MaxFilters.ToString(CultureInfo.InvariantCulture)
+    };
 }

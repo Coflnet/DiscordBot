@@ -35,30 +35,35 @@ internal static class TooltipReader
     // with a higher limit, and the level of an enchantment can be white on a bright background.
     private static readonly Func<Rgb, bool>[] TextColors = [c => c.Max >= 76, c => c.Max >= 150, c => c.Min >= 170];
 
-    internal static List<Line> Read(TooltipImage image)
+    internal static List<Line> Read(TooltipImage image, CancellationToken token = default)
     {
         var runs = new List<Run>();
-        ReadAll(image, runs);
+        ReadAll(image, runs, token);
         var lines = SelectBest(runs, image);
         if (lines.SelectMany(l => l.Runs).Any(r => TooltipFilters.RarityOf(r) != null))
             return lines;
         // the rarity of recombobulated items can be shifted by a part of a game pixel
-        ReadAll(image.Shifted(1 / 3d), runs);
-        ReadAll(image.Shifted(2 / 3d), runs);
+        ReadAll(image.Shifted(1 / 3d), runs, token);
+        ReadAll(image.Shifted(2 / 3d), runs, token);
         return SelectBest(runs, image);
     }
 
-    private static void ReadAll(TooltipImage image, List<Run> runs)
+    private static void ReadAll(TooltipImage image, List<Run> runs, CancellationToken token)
     {
+        var ink = new bool[image.Width, image.Height];
+        var columns = new int[image.Width + 1];
         foreach (var isText in TextColors)
         {
-            var ink = new bool[image.Width, image.Height];
+            token.ThrowIfCancellationRequested();
             for (var y = 0; y < image.Height; y++)
                 for (var x = 0; x < image.Width; x++)
                     ink[x, y] = isText(image[x, y]);
             foreach (var font in new[] { PixelFont.Default, PixelFont.SmallCapitals })
                 for (var y = 0; y <= image.Height - font.Height; y++)
-                    ReadRow(ink, image.Width, image.Height, y, font, runs);
+                {
+                    token.ThrowIfCancellationRequested();
+                    ReadRow(ink, columns, image.Width, y, font, runs);
+                }
         }
     }
 
@@ -106,9 +111,9 @@ internal static class TooltipReader
     private static bool Overlaps(Run a, Run b)
         => a.X < b.End && b.X < a.End && a.Y < b.Y + b.Height - 1 && b.Y < a.Y + a.Height - 1;
 
-    private static void ReadRow(bool[,] ink, int width, int height, int y, PixelFont font, List<Run> result)
+    private static void ReadRow(bool[,] ink, int[] columns, int width, int y, PixelFont font, List<Run> result)
     {
-        var columns = new int[width + 1];
+        Array.Clear(columns);
         for (var x = 0; x < width; x++)
             for (var row = 0; row < font.Height; row++)
                 if (ink[x, y + row])

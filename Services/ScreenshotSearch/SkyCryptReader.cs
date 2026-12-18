@@ -50,19 +50,21 @@ internal static class SkyCryptReader
     private static readonly int[] Rarities = [4, 5, 6, 9, 10, 11, 12, 13, 15];
 
     /// <returns>null if it is not a screenshot of the website</returns>
-    internal static Tooltip? Read(Pixels image)
+    internal static Tooltip? Read(Pixels image, CancellationToken token = default)
     {
-        if (FindHeader(image) is not { } header)
+        if (FindHeader(image, token) is not { } header)
             return null;
         var body = FindBody(image, header.Left, header.Right, header.Bottom, header.Bottom - header.Top);
         var rows = FindRows(body);
-        if (FindSize(rows) is not { } size || ReadTitle(image, header, body.Background, size) is not { } title)
+        if (FindSize(rows) is not { } size || ReadTitle(image, header, body.Background, size, token) is not { } title)
             return null;
 
         var font = new SmoothFont(size, false);
         var lines = new List<TooltipReader.Line> { title.Line };
-        foreach (var (row, words) in rows.Zip(rows.AsParallel().AsOrdered().Select(r => ReadLine(body, font, r.Top, r.Bottom))))
+        foreach (var row in rows)
         {
+            token.ThrowIfCancellationRequested();
+            var words = ReadLine(body, font, row.Top, row.Bottom);
             var (text, colors) = ToText(words, body.Background, TextColors);
             // a line that is too long continues in the next one: "(+25) (+10)" or the level of an enchantment
             if (lines.Count > 1 && Regex.IsMatch(text, @"^([(\[]|[IVX]+(,|$))"))
@@ -96,14 +98,22 @@ internal static class SkyCryptReader
     private static int Difference(Rgb a, Rgb b) => Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
 
     /// <summary>The widest area in the color of a rarity</summary>
-    private static (int Left, int Right, int Top, int Bottom, int Color)? FindHeader(Pixels image)
+    private static (int Left, int Right, int Top, int Bottom, int Color)? FindHeader(Pixels image, CancellationToken token)
     {
         (int Left, int Right, int Y, int Color) best = default;
         for (var y = 0; y < image.Height; y += 2)
+        {
+            token.ThrowIfCancellationRequested();
             for (var x = 0; x < image.Width; x++)
             {
                 var pixel = image[x, y];
-                var color = Array.Find(Rarities, r => Difference(pixel, HeaderColors[r]) <= HeaderTolerance);
+                var color = 0;
+                foreach (var rarity in Rarities)
+                    if (Difference(pixel, HeaderColors[rarity]) <= HeaderTolerance)
+                    {
+                        color = rarity;
+                        break;
+                    }
                 if (color == 0)
                     continue;
                 var left = x;
@@ -112,6 +122,7 @@ internal static class SkyCryptReader
                 if (x - left > best.Right - best.Left)
                     best = (left, x, y, color);
             }
+        }
         if (best.Right - best.Left < Math.Max(MinHeaderWidth, image.Width / 4))
             return null;
         bool IsHeader(int y) => Enumerable.Range(best.Left + 3, 10).Any(x => Difference(image[x, y], HeaderColors[best.Color]) <= HeaderTolerance);
@@ -180,7 +191,7 @@ internal static class SkyCryptReader
         return total / lines / LineHeight;
     }
 
-    private static (TooltipReader.Line Line, string? Stars)? ReadTitle(Pixels image, (int Left, int Right, int Top, int Bottom, int Color) header, Rgb background, double size)
+    private static (TooltipReader.Line Line, string? Stars)? ReadTitle(Pixels image, (int Left, int Right, int Top, int Bottom, int Color) header, Rgb background, double size, CancellationToken token)
     {
         // both the header and the dark box behind names with several colors have round sides
         Dictionary<int, (int Left, int Right)> FindSides(Rgb color, int tolerance, double minimum)
@@ -217,8 +228,9 @@ internal static class SkyCryptReader
         (SmoothFont Font, List<List<Word>> Lines, int Letters)? best = null;
         foreach (var factor in new[] { 1, 18 / 14d, 18 / 16d })
         {
+            token.ThrowIfCancellationRequested();
             var candidate = new SmoothFont(size * factor, true);
-            var read = rows.AsParallel().AsOrdered().Select(r => ReadLine(area, candidate, r.Top, r.Bottom)).ToList();
+            var read = rows.Select(r => ReadLine(area, candidate, r.Top, r.Bottom)).ToList();
             var all = string.Concat(read.SelectMany(l => l).Select(w => w.Text));
             // with the wrong size only parts of letters look like an "I"
             var letters = all.Count(c => c is not TooltipReader.Unknown and not 'I');

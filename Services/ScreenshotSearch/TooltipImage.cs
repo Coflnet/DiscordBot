@@ -66,7 +66,7 @@ internal sealed class TooltipImage
         return new(rgb[i], rgb[i + 1], rgb[i + 2]);
     }
 
-    internal static TooltipImage FromPixels(byte[] rgb, int width, int height)
+    internal static TooltipImage FromPixels(byte[] rgb, int width, int height, CancellationToken token = default)
     {
         var horizontal = new double[width - 1];
         var vertical = new double[height - 1];
@@ -79,8 +79,8 @@ internal sealed class TooltipImage
                 if (y < height - 1)
                     vertical[y] += Edge(rgb, i, i + width * 3);
             }
-        var (scaleX, startX) = FindGrid(horizontal);
-        var (scaleY, startY) = FindGrid(vertical);
+        var (scaleX, startX) = FindGrid(horizontal, token);
+        var (scaleY, startY) = FindGrid(vertical, token);
         // both directions are always scaled the same, otherwise one of them is a coincidence
         if (Math.Abs(scaleX - scaleY) > scaleX * 0.03)
             (scaleX, startX, scaleY, startY) = (1, 0, 1, 0);
@@ -97,7 +97,7 @@ internal sealed class TooltipImage
     /// <summary>
     /// Finds the distance at which edges repeat. A finer grid (half, a third) fits just as well, so the coarsest good one wins.
     /// </summary>
-    private static (double Scale, double Start) FindGrid(double[] edges)
+    private static (double Scale, double Start) FindGrid(double[] edges, CancellationToken token)
     {
         var total = edges.Sum();
         if (total == 0)
@@ -106,6 +106,7 @@ internal sealed class TooltipImage
         var candidates = new List<(double Score, double Scale, double Start)>();
         for (var scale = MinScale; scale <= MaxScale; scale += scale * scale / (8 * edges.Length))
         {
+            token.ThrowIfCancellationRequested();
             double real = 0, imaginary = 0;
             foreach (var position in positions)
             {

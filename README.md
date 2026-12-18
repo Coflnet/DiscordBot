@@ -121,9 +121,14 @@ that step on GitHub. Running `/issue` again would create a duplicate.
 
 ## Search with a screenshot
 
-Right click a message with a screenshot of an item, then Apps > `Search item on auctions`. The bot reads the
-item and every upgrade that is visible on the tooltip and links the matching auction search, once with all filters and once
-with only the most valuable ones. Counters (kills, price paid, logs cut, ...) are searched with a range of 10%.
+Right-click a message with an item screenshot and select Apps > `Search item on auctions`. The private reply shows the
+recognized title, upgrades and cheapest matching Buy It Now (BIN) listings. Reveal the spoiler to review additional
+filters. If something is wrong, use the report link and include a cropped tooltip without private chat.
+
+The bot processes one screenshot at a time. It matches item names and skins locally against SkyApi's cached `/api/items`
+catalogue, trying exact names before Levenshtein matching. If a refresh fails it keeps the last good catalogue.
+Only item tags and recognized modifiers go to the auction and pricing APIs. If a preview is unavailable the search
+link still works. Counters (kills, price paid, logs cut, ...) are searched with a range of 10%.
 Not on the tooltip and therefore never used: base stat boost, item and boss tier, wood singularity, raffle year, which
 stat was enriched, owners of cakes, creation time and the color of armor without advanced tooltips (F3 + H).
 The number of master stars can only be read with a GUI scale of 2 or higher.
@@ -135,7 +140,7 @@ of its letters.
 that many coins or less, reforges and enchantments without a market price like those from the enchanting table count as 0.
 `max-filters` (default 12) limits how many are used.
 
-The reply also recommends a lowball price. It uses the undercut settings of the user (`/cofl set medUndercut`,
+The reply omits lowball recommendations for unresolved skins, count-only gems and unreadable master star numbers. It uses the undercut settings of the user (`/cofl set medUndercut`,
 `/cofl set lbinUndercut`, ...) from the settings service at `SETTINGS_BASE_URL` and the same calculation as the trade menu
 of the mod (`TradeInfoDisplay` in SkyApi), so changes there have to be copied to `Lowball.cs`.
 

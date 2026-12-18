@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using Coflnet.DiscordBot.ScreenshotSearch;
 using Discord;
 using Discord.Interactions;
@@ -10,6 +12,9 @@ public class ScreenshotSearchCommand : InteractionModuleBase
 {
     // Discord does not accept longer links on buttons
     private const int MaxButtonUrlLength = 512;
+    private const string ReportDetection = "[Report a wrong detection](https://github.com/Coflnet/DiscordBot/issues/new) "
+        + "with the cropped tooltip and what I missed. Hide private chat first.";
+    private static readonly SemaphoreSlim SettingsGate = new(1, 1);
 
     private readonly ScreenshotSearchService search;
     private readonly IssueEvidenceService images;
@@ -51,18 +56,38 @@ public class ScreenshotSearchCommand : InteractionModuleBase
             return;
         }
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        if (await images.DownloadIssueImage(url, timeout.Token) is not { } image)
+        ScreenshotSearchResult? result;
+        try
         {
-            await FollowupAsync("The image could not be loaded.", ephemeral: true);
+            if (await images.DownloadIssueImage(url, timeout.Token) is not { } image)
+            {
+                await FollowupAsync("The image could not be loaded. Try uploading it again.", ephemeral: true);
+                return;
+            }
+            result = await search.Search(image.Data, account.UserId, ScreenshotSearchSettings.Load(account), timeout.Token);
+        }
+        catch (Exception e) when (e is OperationCanceledException or HttpRequestException or JsonException or IOException)
+        {
+            await FollowupAsync("The screenshot search could not finish. Please try again.", ephemeral: true);
             return;
         }
-        if (await search.Search(image.Data, account.UserId, ScreenshotSearchSettings.Load(account), timeout.Token) is not { } result)
+        if (result == null)
         {
-            await FollowupAsync("Could not find an item on this image. It needs to be an original screenshot (no photo, not resized) "
-                + "with the whole description of the item. Cropping it to the description can help.", ephemeral: true);
+            await FollowupAsync("Could not find an item on this image. Try an original screenshot with the whole item description. "
+                + $"Cropping it to the description can help.\n\n{ReportDetection}", ephemeral: true);
             return;
         }
-        await FollowupAsync(embed: CreateEmbed(result), components: CreateButtons(result), ephemeral: true);
+        var embed = CreateEmbed(result);
+        var buttons = CreateButtons(result);
+        var otherFilters = OtherFilters(result);
+        var details = otherFilters.Count == 0 ? null : "Other recognized filters · " + Format.Spoiler(string.Join(", ", otherFilters.Select(EscapeText)));
+        if (details?.Length > DiscordConfig.MaxMessageSize)
+        {
+            using var file = new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', otherFilters)));
+            await FollowupWithFileAsync(file, "other-recognized-filters.txt", embed: embed, components: buttons, ephemeral: true);
+            return;
+        }
+        await FollowupAsync(text: details, embed: embed, components: buttons, allowedMentions: AllowedMentions.None, ephemeral: true);
     }
 
     [SlashCommand("screenshot-search-settings", "Choose which filters of a screenshot search count as valuable")]
@@ -73,18 +98,29 @@ public class ScreenshotSearchCommand : InteractionModuleBase
         [Summary("max-filters", "How many filters to use at most, default 12")] [MinValue(1)] [MaxValue(ScreenshotSearchSettings.HighestMaxFilters)] int? maxFilters = null)
     {
         await DeferAsync(ephemeral: true);
-        var account = await persistence.GetDiscordAccountInfo(Context.User.Id);
-        if (string.IsNullOrEmpty(account?.UserId))
+        ScreenshotSearchSettings? settings = null;
+        await SettingsGate.WaitAsync();
+        try
+        {
+            var account = await persistence.GetDiscordAccountInfo(Context.User.Id);
+            if (!string.IsNullOrEmpty(account?.UserId))
+            {
+                settings = ScreenshotSearchSettings.Load(account);
+                if (minCraftCost != null || maxFilters != null)
+                {
+                    settings = new(minCraftCost ?? settings.MinCraftCost, maxFilters ?? settings.MaxFilters);
+                    await persistence.PatchDiscordAccountAttributes(Context.User.Id, settings.ToAttributes());
+                }
+            }
+        }
+        finally
+        {
+            SettingsGate.Release();
+        }
+        if (settings == null)
         {
             await FollowupAsync("Please run `/update-mc-user` first to link your account.", ephemeral: true);
             return;
-        }
-        var settings = ScreenshotSearchSettings.Load(account);
-        if (minCraftCost != null || maxFilters != null)
-        {
-            settings = new(minCraftCost ?? settings.MinCraftCost, maxFilters ?? settings.MaxFilters);
-            settings.Store(account);
-            await persistence.SaveDiscordAccountInfo(account);
         }
         await FollowupAsync($"Screenshot searches show up to **{settings.MaxFilters}** filters that add more than "
             + $"**{settings.MinCraftCost.ToString("N0", CultureInfo.InvariantCulture)}** coins. Filters without a known price, like stars, always count.", ephemeral: true);
@@ -96,29 +132,48 @@ public class ScreenshotSearchCommand : InteractionModuleBase
 
     internal static Embed CreateEmbed(ScreenshotSearchResult result)
     {
-        var filters = result.Filters.Count == 0 ? "No filters found, searching for all of them."
-            : string.Join('\n', result.Shown.Select(f => $"- {f.Text}").Concat(result.HiddenCount == 0 ? [] :
-                [$"-# {(result.Shown.Count > 0 ? "and " : "")}{result.HiddenCount} less valuable, the search in the title includes them too"]));
+        var title = string.IsNullOrEmpty(result.Title) ? "" : $"Read from the screenshot · {EscapeText(Shorten(result.Title, 160))}\n\n";
+        var filters = result.FiltersUnavailable ? "Could not load filters. The search link shows all BIN listings for this item."
+            : result.Filters.Count == 0 ? "No filters recognized."
+            : result.Shown.Count == 0 ? "No recognized filters met your value settings."
+            : string.Join('\n', result.Shown.Select(f => $"- {EscapeText(f.Text)}"));
+        filters = Shorten(filters, 1900);
+        if (result.HiddenCount > 0)
+            filters += $"\n-# {result.HiddenCount} more recognized filters are included in the full search.";
         var lowball = result.Lowball != null ? Describe(result.Lowball) + "\n\n"
             : result.Filters.GetValueOrDefault("Stars") == StarReader.UnknownMasterStars
                 ? "No lowball price, the master star number could not be read. Try a screenshot with GUI scale 2 or higher.\n\n" : "";
+        var countPrefix = result.CountIsLowerBound ? "at least " : "";
         var auctions = result.TotalCount switch
         {
-            null => "The auctions could not be loaded, the link still works.",
-            0 when result.Filters.Count == 0 => "There is no active auction for this item.",
-            0 => "No active auction matches all filters, remove some of them on the website.",
-            var count => (result.MatchesShown ? $"No active auction matches all filters, **{count}** match" + (count == 1 ? "es" : "") + " the filters above" : $"**{count}** active")
-                + ", the cheapest:\n" + string.Join('\n', result.Cheapest.Select(a =>
-                $"[{a.Price.ToString("N0", CultureInfo.InvariantCulture)} coins]({ScreenshotSearchService.Website}/auction/{a.Uuid}) {Format.Sanitize(a.ItemName)}"))
+            null when result.FiltersUnavailable => "",
+            null => "The BIN auctions could not be loaded. Open the search to try again.",
+            0 when result.Filters.Count == 0 => "There is no active BIN auction for this item.",
+            0 => "No active BIN auction matches all filters. Try removing some on the website.",
+            var count => (result.MatchesShown ? $"No active BIN auction matches all filters. **{countPrefix}{count}** match" + (count == 1 ? "es" : "") + " the most valuable filters" : $"**{countPrefix}{count}** active BIN auction{(count == 1 ? "" : "s")}")
+                + ". Cheapest listings:\n" + string.Join('\n', result.Cheapest.Select(a =>
+                $"[{a.StartingBid.ToString("N0", CultureInfo.InvariantCulture)} coins]({ScreenshotSearchService.Website}/auction/{a.Uuid}) {EscapeText(Shorten(a.ItemName, 100))}"))
         };
         return new EmbedBuilder()
-            .WithTitle(result.Item.Name)
+            .WithTitle(Shorten(result.Item.Name, EmbedBuilder.MaxTitleLength))
             .WithUrl(result.Url)
-            .WithDescription($"{filters}\n\n{lowball}{auctions}")
-            .WithFooter("Read from the screenshot, check the filters before you buy")
+            .WithDescription($"{title}{filters}\n\n{lowball}{auctions}\n\n{ReportDetection}")
             .WithColor(Color.Green)
             .Build();
     }
+
+    internal static IReadOnlyList<string> OtherFilters(ScreenshotSearchResult result)
+    {
+        if (result.HiddenCount == 0)
+            return [];
+        var shown = result.Shown.SelectMany(f => f.Filters).Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
+        return FilterNames.Describe(result.Filters, new Dictionary<string, long>())
+            .Where(f => !f.Filters.All(p => shown.Contains(p.Key))).Select(f => f.Text).ToList();
+    }
+
+    private static string EscapeText(string text) => Format.Sanitize(text.ReplaceLineEndings(" ")).Replace("@", "@\u200B");
+
+    private static string Shorten(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
 
     private static string Describe(Lowball lowball)
     {

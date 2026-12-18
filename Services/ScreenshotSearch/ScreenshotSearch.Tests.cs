@@ -6,6 +6,7 @@ using Coflnet.DiscordBot.Moderation;
 using Discord;
 using Discord.Interactions;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Caching.Memory;
 using NUnit.Framework;
 
 namespace Coflnet.DiscordBot.ScreenshotSearch;
@@ -391,8 +392,8 @@ public sealed class ScreenshotSearchTests
         var result = new ScreenshotSearchResult("", new("Hyperion", "HYPERION", null, ""), new Dictionary<string, string> { ["looting_new"] = "5" },
             [new("Looting 5", 1, [new("looting_new", "5")])], 18, 0, []);
 
-        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.StartWith("- Looting 5\n-# and 18 less valuable"));
-        Assert.That(ScreenshotSearchCommand.CreateEmbed(result with { Shown = [] }).Description, Does.StartWith("-# 18 less valuable"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.StartWith("- Looting 5\n-# 18 more recognized filters"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result with { Shown = [] }).Description, Does.Contain("18 more recognized filters"));
     }
 
     [Test]
@@ -403,11 +404,12 @@ public sealed class ScreenshotSearchTests
 
         Assert.That(Links(result), Is.EqualTo(new[]
         {
-            ("Open search", "https://sky.coflnet.com/auctions?tags=HYPERION&looting_new=5&sharpness=5"),
-            ("Most valuable filters", "https://sky.coflnet.com/auctions?tags=HYPERION&looting_new=5"),
-            ("Without filters", "https://sky.coflnet.com/auctions?tags=HYPERION")
+            ("Open search", "https://sky.coflnet.com/auctions?tags=HYPERION&looting_new=5&sharpness=5&Bin=true"),
+            ("Most valuable filters", "https://sky.coflnet.com/auctions?tags=HYPERION&looting_new=5&Bin=true"),
+            ("Without filters", "https://sky.coflnet.com/auctions?tags=HYPERION&Bin=true")
         }));
-        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("No active auction matches all filters, **2** match the filters above"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("No active BIN auction matches all filters. **2** match the most valuable filters"));
+        Assert.That(ScreenshotSearchCommand.OtherFilters(result), Is.EqualTo(new[] { "Sharpness 5" }));
         // it would be the same as the other ones
         Assert.That(Links(result with { HiddenCount = 0 }), Has.Count.EqualTo(2));
         Assert.That(Links(result with { Shown = [], HiddenCount = 2 }), Has.Count.EqualTo(2));
@@ -423,7 +425,7 @@ public sealed class ScreenshotSearchTests
         var account = new DiscordAccountInfo();
         Assert.That(ScreenshotSearchSettings.Load(account), Is.EqualTo(new ScreenshotSearchSettings(0, 12)));
 
-        new ScreenshotSearchSettings(250_000, 5).Store(account);
+        account.Attributes = new ScreenshotSearchSettings(250_000, 5).ToAttributes();
 
         Assert.That(ScreenshotSearchSettings.Load(account), Is.EqualTo(new ScreenshotSearchSettings(250_000, 5)));
     }
@@ -609,16 +611,6 @@ public sealed class ScreenshotSearchTests
     public void CounterInNameOfPetIsIgnored()
         => Assert.That(TooltipFilters.ParsePet("[Lvl 100] [10.4k?] Ender Dragon"), Is.EqualTo(("Ender Dragon", 100)));
 
-    [TestCase("Fabled Daedalus Blade", true, "STARRED_DAEDALUS_AXE")]
-    [TestCase("Fabled Daedalus Blade", false, "DAEDALUS_AXE")]
-    [TestCase("Daedalus Blade", true, "STARRED_DAEDALUS_AXE")]
-    public async Task FindsFraggedItem(string title, bool isFragged, string tag)
-    {
-        var item = await Service().FindItem(title, isFragged, default);
-
-        Assert.That((item?.Tag, item?.Name, item?.Prefix), Is.EqualTo((tag, isFragged ? "⚚ Daedalus Blade" : "Daedalus Blade", title.Replace("Daedalus Blade", "").Trim())));
-    }
-
     [Test]
     public void FraggedItemsHaveSymbolInColorOfTheName()
     {
@@ -678,7 +670,7 @@ public sealed class ScreenshotSearchTests
         var result = new ScreenshotSearchResult("", new("Rift Prism", "RIFT_PRISM", null, ""), new Dictionary<string, string>(), [], 0, 0, []);
 
         Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description,
-            Is.EqualTo("No filters found, searching for all of them.\n\nThere is no active auction for this item."));
+            Does.StartWith("No filters recognized.\n\nThere is no active BIN auction for this item."));
     }
 
     [Test]
@@ -707,33 +699,100 @@ public sealed class ScreenshotSearchTests
         Assert.That(JsonSerializer.Serialize(pet), Does.Contain("candyUsed").And.Contain("BEE_RGBEE"));
     }
 
-    private static ScreenshotSearchService Service()
+    [Test]
+    public async Task ReusesCatalogueAndMetadataButRefreshesBinListings()
+    {
+        var api = new FakeApi();
+        var service = Service(api);
+        var results = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => service.Search(Screenshot("cropped.png"), "7", new(), default)));
+
+        Assert.That(results.All(r => r?.Item.Tag == "RIFT_PRISM"), Is.True);
+        Assert.That(api.Calls.Count(c => c == "/api/items"), Is.EqualTo(1));
+        Assert.That(api.Calls.Count(c => c.StartsWith("/api/filter/options")), Is.EqualTo(1));
+        Assert.That(api.Calls.Count(c => c == "/api/prices/neu"), Is.EqualTo(1));
+        Assert.That(api.Calls.Count(c => c.Contains("Bin=true&orderBy=LOWEST_PRICE")), Is.EqualTo(2));
+        Assert.That(api.Calls.Any(c => c.Contains("/search/")), Is.False);
+        var embed = ScreenshotSearchCommand.CreateEmbed(results[0]!);
+        Assert.That(embed.Description, Does.Contain("Rift Prism").And.Contain("Report a wrong detection"));
+    }
+
+    [Test]
+    public async Task KeepsSearchLinkWhenOptionalServicesFail()
+    {
+        var api = new FakeApi
+        {
+            Override = url => url switch
+            {
+                "/v2/resources/skyblock/items" or "/api/prices/neu" or "/Settings/7/description" => throw new TaskCanceledException(),
+                "/api/price/nbt" => new(HttpStatusCode.ServiceUnavailable),
+                _ when url.StartsWith("/api/auctions/") => new(HttpStatusCode.OK) { Content = new StringContent("malformed") },
+                _ => null
+            }
+        };
+        var result = await Service(api).Search(Screenshot("drill.png"), "7", new(MaxFilters: 3), default);
+        Assert.That(result!.Url, Does.Contain("amber0Gem=PERFECT").And.Contain("Bin=true"));
+        Assert.That(result.Shown, Has.Count.EqualTo(3));
+        Assert.That(result.TotalCount, Is.Null);
+        Assert.That(result.Lowball, Is.Null);
+    }
+
+    [Test]
+    public async Task MissingOptionsStillOfferItemSearchWithoutQuotingBasePrice()
+    {
+        var api = new FakeApi { Override = url => url.StartsWith("/api/filter/") ? new(HttpStatusCode.ServiceUnavailable) : null };
+        var result = await Service(api).Search(Screenshot("cropped.png"), "7", new(), default);
+        Assert.That(result!.FiltersUnavailable, Is.True);
+        Assert.That(result.Url, Does.EndWith("tags=RIFT_PRISM&Bin=true"));
+        Assert.That(api.Calls, Does.Not.Contain("/api/price/nbt"));
+    }
+
+    [Test]
+    public async Task NoBidsWhenRetryingWithMostValuableFilters()
+    {
+        var api = new FakeApi
+        {
+            Override = url => !url.StartsWith("/api/auctions/") ? null : new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(url.Contains("efficiency=") ? """{"totalCount":0,"items":[]}"""
+                    : """{"totalCount":1,"items":[{"bin":false,"startingBid":1}]}""")
+            }
+        };
+        var result = await Service(api).Search(Screenshot("drill.png"), "7", new(), default);
+        Assert.That(api.Calls.Count(c => c.Contains("Bin=true&orderBy=")), Is.EqualTo(2));
+        Assert.That(result!.Cheapest, Is.Empty);
+        Assert.That(result.TotalCount, Is.Null);
+    }
+
+    private static ScreenshotSearchService Service(FakeApi? api = null)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection([new("API_BASE_URL", "http://api"), new("SETTINGS_BASE_URL", "http://settings")]).Build();
-        return new(new FakeApi(), configuration, NullLogger<ScreenshotSearchService>.Instance);
+        return new(api ?? new FakeApi(), configuration, NullLogger<ScreenshotSearchService>.Instance, new MemoryCache(new MemoryCacheOptions()));
     }
 
     /// <summary>Knows the items of the screenshots and some of their filters</summary>
     private sealed class FakeApi : HttpMessageHandler, IHttpClientFactory
     {
+        internal readonly List<string> Calls = [];
+        internal Func<string, HttpResponseMessage?>? Override;
         public HttpClient CreateClient(string name) => new(this, false);
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = Uri.UnescapeDataString(request.RequestUri!.PathAndQuery);
+            lock (Calls)
+                Calls.Add(url);
+            if (Override?.Invoke(url) is { } custom)
+                return Task.FromResult(custom);
             object response = url switch
             {
-                "/api/item/search/Rift Prism" => new[] { new { name = "Rift Prism", id = "RIFT_PRISM", type = "item", tier = "RARE" } },
-                "/api/item/search/Jasper Drill X" => new[] { new { name = "Jasper Drill X", id = "GEMSTONE_DRILL_4", type = "item", tier = "EPIC" } },
-                "/api/item/search/Flaming Chestplate" => new[] { new { name = "Flaming Chestplate", id = "FLAMING_CHESTPLATE", type = "item", tier = "RARE" } },
-                // like the real search, the reforge only finds the fragged one
-                "/api/item/search/Fabled Daedalus Blade" => new[] { new { name = "⚚ Daedalus Blade", id = "STARRED_DAEDALUS_AXE", type = "item", tier = "LEGENDARY" } },
-                "/api/item/search/Daedalus Blade" => new[]
+                "/api/items" => new ItemCatalog.Entry[]
                 {
-                    new { name = "Daedalus Blade", id = "DAEDALUS_AXE", type = "item", tier = "LEGENDARY" },
-                    new { name = "⚚ Daedalus Blade", id = "STARRED_DAEDALUS_AXE", type = "item", tier = "LEGENDARY" }
+                    new("Rift Prism", "RIFT_PRISM"), new("Jasper Drill X", "GEMSTONE_DRILL_4"),
+                    new("Flaming Chestplate", "FLAMING_CHESTPLATE"), new("Hellfire Rod", "HELLFIRE_ROD")
                 },
-                "/api/item/search/Hellfire Rod" => new[] { new { name = "Hellfire Rod", id = "HELLFIRE_ROD", type = "item", tier = "LEGENDARY" } },
+                "/api/item/RIFT_PRISM/details" or "/api/item/FLAMING_CHESTPLATE/details" => new { tier = "RARE" },
+                "/api/item/GEMSTONE_DRILL_4/details" => new { tier = "EPIC" },
+                "/api/item/HELLFIRE_ROD/details" => new { tier = "LEGENDARY" },
                 "/api/filter/options?itemTag=FLAMING_CHESTPLATE" => new[]
                 {
                     new { name = "UnlockedSlots", options = new[] { "0", "5" } },
@@ -753,7 +812,7 @@ public sealed class ScreenshotSearchTests
                 "/api/prices/neu" => new Dictionary<string, long> { ["PERFECT_AMBER_GEM"] = 30, ["RECOMBOBULATOR_3000"] = 20, ["FORTUNE;4"] = 10 },
                 "/api/price/nbt" => new[] { new { lbin = 60_000_000, median = 50_000_000, volume = 5, lbinKey = "a", medianKey = "a", itemKey = "a" } },
                 "/Settings/7/description" => new { LowballMedUndercut = 20 },
-                _ when url.StartsWith("/api/item/search/") => Array.Empty<object>(),
+                "/v2/resources/skyblock/items" => new { items = Array.Empty<object>() },
                 _ when url.StartsWith("/api/auctions/active/filter?tags=") => new
                 {
                     totalCount = 1,
