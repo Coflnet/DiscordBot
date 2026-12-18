@@ -70,6 +70,13 @@ public class Persistence
             await byMcUuid.Insert(info).ExecuteAsync();
     }
 
+    internal Task PatchDiscordAccountAttributes(ulong discordId, Dictionary<string, string> changes)
+    {
+        var id = new BigInteger(discordId);
+        return discordAccountInfo.Where(d => d.DiscordId == id)
+            .Select(d => new DiscordAccountInfo { Attributes = CqlOperator.Append(changes) }).Update().ExecuteAsync();
+    }
+
     public async Task<IEnumerable<DiscordMessage>> GetDiscordMessages(BigInteger channelId, DateTime time)
     {
         int month = GetMonthofDate(time);
