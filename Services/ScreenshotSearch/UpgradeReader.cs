@@ -10,6 +10,8 @@ internal static class UpgradeReader
     private const int DefaultTeleportRange = 8, MostPotatoBooks = 15, DefaultManaCost = 50;
     private static readonly Regex Bonus = new(@"[(\[]\+([\d,.]+)[)\]]", RegexOptions.CultureInvariant);
     private static readonly Regex Rune = new(@"^(.+) Rune ([IVXl1]+)$", RegexOptions.CultureInvariant);
+    private static readonly Regex ColorLine = new(@"^(?:Color\s*:|\(?GLITCHED\b)(?:\s*[-–—]?\s*#\s*([0-9A-F]{6})[\s)]*$)?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private enum BonusColor { Other, Yellow, Gold, Red, Blue, Green }
 
@@ -54,8 +56,6 @@ internal static class UpgradeReader
         Set("ManaDisintegrator", Find(@"^Mana Cost: .*\((\d+)\W?\)") ?? (ParseNumber(Find(@"^Mana Cost: (\d+)% of max")) is { } cost and < DefaultManaCost ? (DefaultManaCost - cost).ToString() : null));
         Set("PickonimbusDurability", FindAround(@"(?:^|after )([\d,]+) uses"));
         Set("HandlesFound", Find(@"Handles obtained: ([1-9])/"));
-        // only shown with advanced tooltips
-        Set("Color", Find("^Color: #([0-9A-Fa-f]{6})$"));
         Set("CakeYear", Regex.Match(title, @"\(Year (\d+)\)") is { Success: true } year ? year.Groups[1].Value : null);
         if (new[] { "PartyHatColor", "CrabHatColor" }.FirstOrDefault(options.ContainsKey) is { } hat)
             Set(hat, options[hat].FirstOrDefault(c => c != Any && title.StartsWith(c + " ", StringComparison.OrdinalIgnoreCase)));
@@ -76,6 +76,17 @@ internal static class UpgradeReader
     }
 
     internal static bool IsDyed(IReadOnlyList<TooltipReader.Line> lines) => lines.SelectMany(l => l.Runs).Any(r => r.Text.EndsWith(" Dyed", StringComparison.Ordinal));
+
+    internal static (bool Seen, string? Hex) ReadColor(IReadOnlyList<TooltipReader.Line> lines, TooltipImage? image = null)
+    {
+        var matches = lines.SelectMany(l => l.Runs).Select(r => ColorLine.Match(r.Text)).Where(m => m.Success).ToList();
+        var colors = matches.Where(m => m.Groups[1].Success).Select(m => m.Groups[1].Value.ToUpperInvariant()).Distinct().Take(2).ToList();
+        if (colors.Count == 0 && image != null && matches.Count > 0)
+            foreach (var run in lines.SelectMany(l => l.Runs).Where(r => r.Text.StartsWith("Color:", StringComparison.Ordinal) && r.Columns.Count >= 6))
+                if (TooltipReader.ReadColorCode(image, run) is { } code)
+                    return (true, code);
+        return (matches.Count > 0, colors.Count == 1 ? colors[0] : null);
+    }
 
     /// <summary>Name on the tooltip, some filters use a different one</summary>
     internal static string RuneName(string filter) => filter switch

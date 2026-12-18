@@ -319,18 +319,20 @@ public sealed class ScreenshotSearchTests
     }
 
     [Test]
-    public void FindsImageOfMessageAndForwardedMessage()
+    public void FindsAllSupportedImagesIncludingForwardedAttachmentsInOrder()
     {
-        const string url = "https://cdn.discordapp.com/attachments/1540479250002355000/1540479250002355001/item.png";
-        IAttachment Attachment(string type) => FakeProxy.Create<IAttachment>(("ContentType", type), ("Size", 1000), ("Url", url));
+        const string prefix = "https://cdn.discordapp.com/attachments/1540479250002355000/1540479250002355001/";
+        IAttachment Attachment(string name, string type) => FakeProxy.Create<IAttachment>(
+            ("ContentType", type), ("Size", 1000), ("Url", prefix + name));
         IUserMessage Message(params IAttachment[] attachments) => RetentionTestSupport.Message(("Attachments", attachments));
-        var forward = RetentionTestSupport.Message(("Attachments", Array.Empty<IAttachment>()),
-            ("ForwardedMessages", new List<MessageSnapshot> { RetentionTestSupport.Snapshot(Message(Attachment("image/png"))) }));
+        var message = RetentionTestSupport.Message(
+            ("Attachments", new[] { Attachment("scenery.png", "image/png"), Attachment("video.mp4", "video/mp4") }),
+            ("ForwardedMessages", new List<MessageSnapshot> { RetentionTestSupport.Snapshot(Message(
+                Attachment("chestplate.jpg", "image/jpeg"), Attachment("leggings.webp", "image/webp"), Attachment("boots.png", "image/png"))) }));
 
-        Assert.That(ScreenshotSearchCommand.FindImage(Message(Attachment("text/plain"), Attachment("image/png"))), Is.EqualTo(url));
-        Assert.That(ScreenshotSearchCommand.FindImage(Message(Attachment("image/webp"))), Is.EqualTo(url));
-        Assert.That(ScreenshotSearchCommand.FindImage(forward), Is.EqualTo(url));
-        Assert.That(ScreenshotSearchCommand.FindImage(Message(Attachment("video/mp4"))), Is.Null);
+        Assert.That(ScreenshotSearchCommand.FindImages(message), Is.EqualTo(new[] { "scenery.png", "chestplate.jpg", "leggings.webp", "boots.png" }
+            .Select(name => prefix + name)));
+        Assert.That(ScreenshotSearchCommand.FindImages(Message(Attachment("text.txt", "text/plain"))), Is.Empty);
     }
 
     [Test]
@@ -595,6 +597,17 @@ public sealed class ScreenshotSearchTests
     }
 
     [Test]
+    public void ReadsNumericEnchantmentsOnArmor()
+    {
+        var options = new[] { "ultimate_wisdom", "growth", "protection" }.ToDictionary(o => o, _ => new List<string> { "0", "7" });
+        var filters = Filters("", "", "", options, [], Line("Wisdom 5, Growth 6, Protection 6"));
+        Assert.That(filters, Is.EquivalentTo(new Dictionary<string, string>
+        {
+            ["ultimate_wisdom"] = "5", ["growth"] = "6", ["protection"] = "6"
+        }));
+    }
+
+    [Test]
     public void RenamedAttributesUseTheOldFilter()
     {
         var options = new[] { "mending", "vitality", "mana_vampire", "fishing_experience", "ultimate_wisdom" }.ToDictionary(o => o, _ => new List<string> { "0", "10" });
@@ -714,6 +727,36 @@ public sealed class ScreenshotSearchTests
         Assert.That(api.Calls.Any(c => c.Contains("/search/")), Is.False);
         var embed = ScreenshotSearchCommand.CreateEmbed(results[0]!);
         Assert.That(embed.Description, Does.Contain("Rift Prism").And.Contain("Report a wrong detection"));
+    }
+
+    [Test]
+    public async Task SearchesOnlyTheRecognizedMessageDetails()
+    {
+        var api = new FakeApi();
+        var result = await Service(api).Search([], "7", new(), default, "selling 10 star Hellfire Rod dm me");
+        Assert.That(result!.Url, Does.EndWith("tags=HELLFIRE_ROD&Stars=10&Bin=true"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("Read from the message · Hellfire Rod"));
+        Assert.That(api.Calls.Any(c => c.Contains("selling") || c == "/api/price/nbt"), Is.False);
+    }
+
+    [Test]
+    public async Task KeepsColorEvenWhenFilterOptionsAreDown()
+    {
+        var api = new FakeApi { Override = url => url.StartsWith("/api/filter/") ? new(HttpStatusCode.ServiceUnavailable) : null };
+        var result = await Service(api).Search([], "7", new(), default, "selling glitched Flaming Chestplate #17a8c4");
+        Assert.That(result!.Url, Does.EndWith("tags=FLAMING_CHESTPLATE&Color=17A8C4&Bin=true"));
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("Color #17A8C4"));
+        Assert.That(api.Calls.Single(c => c.StartsWith("/api/auctions/")), Does.Contain("Color=17A8C4&Bin=true"));
+    }
+
+    [Test]
+    public async Task AvoidsBasePriceWhenOnlyTheCaptionIndicatesColor()
+    {
+        var api = new FakeApi();
+        var result = await Service(api).Search(Screenshot("locked-slots.png"), "7", new(), default, "selling black dyed armor");
+        Assert.That(result!.ColorUnreadable, Is.True);
+        Assert.That(ScreenshotSearchCommand.CreateEmbed(result).Description, Does.Contain("verify the color").And.Not.Contain("could not be loaded"));
+        Assert.That(api.Calls.Any(c => c.StartsWith("/api/auctions/") || c == "/api/price/nbt"), Is.False);
     }
 
     [Test]

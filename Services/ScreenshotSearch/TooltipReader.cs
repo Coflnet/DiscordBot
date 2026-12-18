@@ -48,6 +48,38 @@ internal static class TooltipReader
         return SelectBest(runs, image);
     }
 
+    // The hex code is drawn in the color it describes. Dark dyes fall below every normal text threshold.
+    // Accept the sampled RGB only if the hash and all six printed digits also match it.
+    internal static string? ReadColorCode(TooltipImage image, Run label)
+    {
+        const int pitch = 6, height = 7, width = 7 * pitch - 1;
+        var left = label.Columns["Color:".Length - 1].End + 5;
+        if (left + width > image.Width || label.Y + height > image.Height)
+            return null;
+        Rgb Sample(int x, int y) => image.PixelAt(left + x + 0.5, label.Y + y + 0.5);
+        var ink = (from x in Enumerable.Range(0, 5) from y in Enumerable.Range(0, height)
+                   where x is 1 or 3 || y is 2 or 4 // strokes of the # glyph
+                   select Sample(x, y))
+            .GroupBy(c => c).MaxBy(g => g.Count())!.Key;
+        var code = $"#{ink.R:X2}{ink.G:X2}{ink.B:X2}";
+        Span<int> columns = stackalloc int[pitch - 1];
+        for (var i = 0; i < code.Length; i++)
+        {
+            columns.Clear();
+            for (var x = 0; x < columns.Length; x++)
+                for (var y = 0; y < height; y++)
+                {
+                    var c = Sample(i * pitch + x, y);
+                    if (Math.Abs(c.R - ink.R) + Math.Abs(c.G - ink.G) + Math.Abs(c.B - ink.B) < 12)
+                        columns[x] |= 1 << y;
+                }
+            var (glyph, errors) = PixelFont.Default.Match(columns);
+            if (glyph?.Char != code[i] || errors > 3)
+                return null;
+        }
+        return code[1..];
+    }
+
     private static void ReadAll(TooltipImage image, List<Run> runs, CancellationToken token)
     {
         var ink = new bool[image.Width, image.Height];

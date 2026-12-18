@@ -29,7 +29,7 @@ internal sealed class TooltipImage
     private const int MinEdge = 40;
     private const double MinScale = 1.5, MaxScale = 12;
     /// <summary>Text of other sizes has a lot of edges off the grid, real grids score 0.7 and up</summary>
-    private const double MinGridScore = 0.35;
+    private const double MinGridScore = 0.30;
 
     private readonly Rgb[] cells;
     internal int Width { get; }
@@ -129,6 +129,18 @@ internal sealed class TooltipImage
     // text has to fill half of the cell, the average would blur high resolution fonts
     private static Rgb Sample(byte[] rgb, int width, double x, double y, double scaleX, double scaleY)
     {
+        // For small resized text the median often includes the shadow. Interpolate at the cell center.
+        if (scaleX < 3 && Math.Abs(scaleX - Math.Round(scaleX)) > 0.02)
+        {
+            var cx = x + (scaleX - 1) / 2;
+            var cy = y + (scaleY - 1) / 2;
+            var index = ((int)cy * width + (int)cx) * 3;
+            var fx = cx - (int)cx;
+            var fy = cy - (int)cy;
+            double Mix(int i) => rgb[i] * (1 - fx) + rgb[i + 3] * fx;
+            byte Channel(int i) => (byte)Math.Round(Mix(index + i) * (1 - fy) + Mix(index + i + 3 * width) * fy);
+            return new(Channel(0), Channel(1), Channel(2));
+        }
         var inset = scaleX >= 3 ? 0.15 : 0;
         int x0 = (int)Math.Round(x + scaleX * inset), x1 = Math.Max(x0 + 1, (int)Math.Round(x + scaleX * (1 - inset)));
         int y0 = (int)Math.Round(y + scaleY * inset), y1 = Math.Max(y0 + 1, (int)Math.Round(y + scaleY * (1 - inset)));

@@ -14,7 +14,7 @@ internal static class FilterNames
     /// <param name="filters">Filters of the auction search</param>
     /// <param name="prices">Price by item id, enchantments are "LOOTING_NEW;6"</param>
     internal static List<Entry> Describe(IReadOnlyDictionary<string, string> filters, IReadOnlyDictionary<string, long> prices)
-        => filters.Where(f => !f.Key.EndsWith("GemType", StringComparison.Ordinal))
+        => filters.Where(f => !f.Key.EndsWith("GemType", StringComparison.Ordinal)).OrderByDescending(f => f.Key == "Color")
             .Select(f =>
             {
                 var (text, value) = Describe(f.Key, f.Value, filters, prices);
@@ -143,6 +143,8 @@ internal static class FilterNames
             return new(Title(value), Price(value.ToUpperInvariant()));
         if (UpgradeReader.IsRune(filter))
         {
+            if (value == ">0")
+                return new($"{UpgradeReader.RuneName(filter)} Rune (any level)", null);
             var rune = ItemData.RuneTag(filter);
             return new($"{UpgradeReader.RuneName(filter)} Rune {value}",
                 prices.TryGetValue($"RUNE_{rune}_{value}", out var runePrice) ? runePrice : Price("UNIQUE_RUNE_" + rune));

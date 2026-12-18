@@ -232,14 +232,16 @@ internal static class TooltipFilters
             for (var i = 1; i < words.Length; i++)
             {
                 // the comma behind it can look like a dot when the image is scaled
-                var level = Array.IndexOf(Romans, words[i].TrimEnd('.', TooltipReader.Unknown).Replace('l', 'I').Replace('1', 'I')) + 1;
-                if (level == 0 || i == start)
+                var token = words[i].TrimEnd('.', TooltipReader.Unknown);
+                if (!int.TryParse(token, System.Globalization.NumberStyles.None, null, out var level))
+                    level = Array.IndexOf(Romans, token.Replace('l', 'I').Replace('1', 'I')) + 1;
+                if (level <= 0 || level > Romans.Length || i == start)
                     continue;
                 var match = Enumerable.Range(Math.Max(start, i - 5), i - Math.Max(start, i - 5))
                     .Select(from => string.Concat(words[from..i]))
                     .Select(name => (Enchantment: TextMatch.Best(name, enchantments, e => e.Name, 0.85), Name: name))
                     .Where(m => m.Enchantment != null).OrderByDescending(m => TextMatch.Similarity(m.Name, m.Enchantment!.Name)).FirstOrDefault();
-                if (match.Enchantment != null)
+                if (match.Enchantment != null && level <= int.Parse(options[match.Enchantment.Filter][1]))
                     filters[match.Enchantment.Filter] = level.ToString();
                 start = i + 1;
             }

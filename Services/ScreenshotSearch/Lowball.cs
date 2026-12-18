@@ -33,10 +33,19 @@ internal sealed record Lowball(long Price, long WorstCase, Lowball.Source Median
     internal sealed record Source(long Value, int Undercut, long Price, long WorstCase, bool Exact);
 
     /// <summary>Same calculation as the mod shows in the trade menu, see TradeInfoDisplay in SkyApi</summary>
-    internal static Lowball? Create(PriceEstimate price, LowballSettings settings, bool settingsLoaded)
+    internal static Lowball? Create(PriceEstimate price, LowballSettings settings, bool settingsLoaded, string? color = null)
     {
         if (settings.LowballMedUndercut == SuggestionsDisabled)
             return null;
+        if (color != null)
+        {
+            // The pricing API can fall back to another color or drop the color from its pricing key.
+            var modifier = $"[color, {string.Join(':', Convert.FromHexString(color))}]";
+            if (price.ItemKey?.Contains(modifier, StringComparison.Ordinal) != true
+                || price.Median > 0 && !MatchesItemKey(price.MedianKey, price.ItemKey)
+                || price.Lbin > 0 && !MatchesItemKey(price.LbinKey, price.ItemKey))
+                return null;
+        }
         var median = Undercut(settings.LowballMedUndercut, price.Median, price.MedianKey, price, settings);
         var lbin = Undercut(settings.LowballLbinUndercut, price.Lbin, price.LbinKey, price, settings);
         var used = lbin.Price > 0 && (median.Price == 0 || lbin.Price < median.Price) ? lbin : median;
@@ -55,10 +64,12 @@ internal sealed record Lowball(long Price, long WorstCase, Lowball.Source Median
             undercut += 3;
         if (price.Volume <= 0.4f)
             undercut += 2;
-        var exact = !string.IsNullOrEmpty(key) && key.Replace("&comb", "") == price.ItemKey;
+        var exact = MatchesItemKey(key, price.ItemKey);
         if (!exact)
             undercut += settings.LowballNonExactExtraPct;
         var worstCase = undercut + (price.Volume > 0.4f ? settings.LowballWorstCaseExtraPct : 0);
         return new(value, undercut, (long)(value * (100 - undercut) / 100.0), (long)(value * (100 - worstCase) / 100.0), exact);
     }
+
+    private static bool MatchesItemKey(string? key, string? itemKey) => !string.IsNullOrEmpty(key) && key.Replace("&comb", "") == itemKey;
 }

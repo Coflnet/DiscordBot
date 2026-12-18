@@ -7,13 +7,15 @@ using Discord.Interactions;
 
 namespace Coflnet.Discord;
 
-/// <summary>Right click on a message with a screenshot of an item to search for the same item on the auction house</summary>
+/// <summary>Right click on a message with an item description or screenshot to search for the same item on the auction house</summary>
 public class ScreenshotSearchCommand : InteractionModuleBase
 {
     // Discord does not accept longer links on buttons
     private const int MaxButtonUrlLength = 512;
+    private const int MaxImages = 10;
+    private const int DetailedResults = 5;
     private const string ReportDetection = "[Report a wrong detection](https://github.com/Coflnet/DiscordBot/issues/new) "
-        + "with the cropped tooltip and what I missed. Hide private chat first.";
+        + "and tell me what I missed. Hide private chat first.";
     private static readonly SemaphoreSlim SettingsGate = new(1, 1);
 
     private readonly ScreenshotSearchService search;
@@ -35,10 +37,11 @@ public class ScreenshotSearchCommand : InteractionModuleBase
     public async Task SearchScreenshot(IMessage message)
     {
         await DeferAsync(ephemeral: true);
-        var url = FindImage(message);
-        if (url == null)
+        var urls = FindImages(message).Take(MaxImages).ToArray();
+        var description = FindDescription(message);
+        if (urls.Length == 0 && description == null)
         {
-            await FollowupAsync("There is no png, jpg or webp image attached to this message.", ephemeral: true);
+            await ShowError("Attach a PNG, JPG or WebP screenshot or include the item name in the message.");
             return;
         }
         var account = await WaitForPremium(
@@ -48,41 +51,86 @@ public class ScreenshotSearchCommand : InteractionModuleBase
         if (account == null)
             return;
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        ScreenshotSearchResult? result;
-        try
+        var settings = ScreenshotSearchSettings.Load(account);
+        var found = 0;
+        var extra = new List<Embed>();
+        string? failure = null;
+        // Try the message text once, only if none of its images matched.
+        for (var index = 0; index <= urls.Length; index++)
         {
-            if (await images.DownloadIssueImage(url, timeout.Token) is not { } image)
+            var textOnly = index == urls.Length;
+            if (textOnly && (found > 0 || description == null))
+                break;
+            // Keep the entire search within the interaction lifetime after the ten-minute Premium recheck.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(textOnly ? 40 : Math.Min(60, 210 / urls.Length)));
+            ScreenshotSearchResult? result;
+            try
             {
-                await ShowError("The image could not be loaded. Try uploading it again.");
-                return;
+                byte[] data = [];
+                if (!textOnly)
+                {
+                    if (await images.DownloadIssueImage(urls[index], timeout.Token) is not { } image)
+                    {
+                        failure = "An image could not be loaded. Try uploading it again.";
+                        continue;
+                    }
+                    data = image.Data;
+                }
+                result = await search.Search(data, account.UserId, settings, timeout.Token, description);
             }
-            result = await search.Search(image.Data, account.UserId, ScreenshotSearchSettings.Load(account), timeout.Token);
+            catch (Exception e) when (e is OperationCanceledException or HttpRequestException or JsonException or IOException)
+            {
+                failure = "The item search could not finish. Please try again.";
+                continue;
+            }
+
+            if (result == null)
+                continue;
+            var label = textOnly || urls.Length == 1 ? null : $"Image {index + 1} of {urls.Length}";
+            // A user-installed bot can send only five followups. Reserve one for any extra matches.
+            if (found < DetailedResults)
+                await ShowResult(result, original: found == 0, imageLabel: label);
+            else
+                extra.Add(new EmbedBuilder().WithTitle(Shorten(result.Item.Name, EmbedBuilder.MaxTitleLength))
+                    .WithUrl(result.Url).WithFooter(label)
+                    .WithDescription(result.ColorUnreadable ? "Color unreadable" : result.Filters.TryGetValue("Color", out var hex) ? $"Color #{hex}" : null)
+                    .WithColor(result.ColorUnreadable ? Color.Orange : Color.Green).Build());
+            found++;
         }
-        catch (Exception e) when (e is OperationCanceledException or HttpRequestException or JsonException or IOException)
-        {
-            await ShowError("The screenshot search could not finish. Please try again.");
+
+        if (extra.Count > 0)
+            await FollowupAsync(embeds: extra.ToArray(), ephemeral: true, allowedMentions: AllowedMentions.None);
+        if (found > 0)
             return;
-        }
-        if (result == null)
-        {
-            await ShowError("Could not find an item on this image. Try an original screenshot with the whole item description. "
-                + $"Cropping it to the description can help.\n\n{ReportDetection}");
-            return;
-        }
+        await ShowError(failure ?? $"I could not find an item. Include the full item name or attach a screenshot of the whole tooltip.\n\n{ReportDetection}");
+    }
+
+    private async Task ShowResult(ScreenshotSearchResult result, bool original, string? imageLabel = null)
+    {
         var embed = CreateEmbed(result);
+        if (imageLabel != null)
+            embed = embed.ToEmbedBuilder().WithFooter(imageLabel).Build();
         var buttons = CreateButtons(result);
         var otherFilters = OtherFilters(result);
         var details = otherFilters.Count == 0 ? null : "Other recognized filters · " + Format.Spoiler(string.Join(", ", otherFilters.Select(EscapeText)));
         using var file = details?.Length > DiscordConfig.MaxMessageSize
             ? new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', otherFilters))) : null;
+        const string filename = "other-recognized-filters.txt";
+        if (!original)
+        {
+            if (file != null)
+                await FollowupWithFileAsync(file, filename, embed: embed, components: buttons, allowedMentions: AllowedMentions.None, ephemeral: true);
+            else
+                await FollowupAsync(text: details, embed: embed, components: buttons, allowedMentions: AllowedMentions.None, ephemeral: true);
+            return;
+        }
         await ModifyOriginalResponseAsync(msg =>
         {
             msg.Embed = embed;
             msg.Components = buttons;
             msg.AllowedMentions = AllowedMentions.None;
             if (file != null)
-                msg.Attachments = new[] { new FileAttachment(file, "other-recognized-filters.txt") };
+                msg.Attachments = new[] { new FileAttachment(file, filename) };
             else if (details != null)
                 msg.Content = details;
         });
@@ -123,12 +171,12 @@ public class ScreenshotSearchCommand : InteractionModuleBase
             if (!unavailable && Active())
             {
                 if (remaining < retries)
-                    await show(new EmbedBuilder().WithDescription("Premium is active. Reading your screenshot…").WithColor(Color.Green).Build());
+                    await show(new EmbedBuilder().WithDescription("Premium is active. Searching for your item…").WithColor(Color.Green).Build());
                 return account;
             }
 
             var status = unavailable ? "I couldn’t check your Premium status."
-                : $"Screenshot search requires [Premium]({ScreenshotSearchService.Website}/premium).";
+                : $"Item search requires [Premium]({ScreenshotSearchService.Website}/premium).";
             var next = remaining == 0 ? "Automatic checks have ended. Run the search again once Premium is active."
                 : $"I’ll check every minute and run your search as soon as Premium is active. Checks remaining · {remaining}";
             await show(new EmbedBuilder().WithDescription($"{status}\n\n{next}").WithColor(Color.Orange).Build());
@@ -174,27 +222,37 @@ public class ScreenshotSearchCommand : InteractionModuleBase
             + $"**{settings.MinCraftCost.ToString("N0", CultureInfo.InvariantCulture)}** coins. Filters without a known price, like stars, always count.", ephemeral: true);
     }
 
-    internal static string? FindImage(IMessage message)
+    internal static IEnumerable<string> FindImages(IMessage message)
         => message.Attachments.Concat((message as IUserMessage)?.ForwardedMessages?.SelectMany(f => f.Message.Attachments) ?? [])
-            .FirstOrDefault(a => a.ContentType is "image/png" or "image/jpeg" or "image/webp" && GithubCommands.IsPublicIssueImage(a.Size, a.ContentType, a.Url))?.Url;
+            .Where(a => a.ContentType is "image/png" or "image/jpeg" or "image/webp" && GithubCommands.IsPublicIssueImage(a.Size, a.ContentType, a.Url))
+            .Select(a => a.Url).Distinct(StringComparer.Ordinal);
+
+    internal static string? FindDescription(IMessage message)
+        => !string.IsNullOrWhiteSpace(message.Content) ? message.Content
+            : (message as IUserMessage)?.ForwardedMessages?.Select(f => f.Message.Content).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text));
 
     internal static Embed CreateEmbed(ScreenshotSearchResult result)
     {
-        var title = string.IsNullOrEmpty(result.Title) ? "" : $"Read from the screenshot · {EscapeText(Shorten(result.Title, 160))}\n\n";
-        var filters = result.FiltersUnavailable ? "Could not load filters. The search link shows all BIN listings for this item."
+        var source = result.FromMessage ? "message" : "screenshot";
+        var title = string.IsNullOrEmpty(result.Title) ? "" : $"Read from the {source} · {EscapeText(Shorten(result.Title, 160))}\n\n";
+        var filters = result.FiltersUnavailable && result.Filters.Count == 0 ? "Could not load filters. The search link shows all BIN listings for this item."
             : result.Filters.Count == 0 ? "No filters recognized."
             : result.Shown.Count == 0 ? "No recognized filters met your value settings."
             : string.Join('\n', result.Shown.Select(f => $"- {EscapeText(f.Text)}"));
         filters = Shorten(filters, 1900);
+        if (result.FiltersUnavailable && result.Filters.Count > 0)
+            filters += "\nOther filters could not be loaded.";
         if (result.HiddenCount > 0)
             filters += $"\n-# {result.HiddenCount} more recognized filters are included in the full search.";
         var lowball = result.Lowball != null ? Describe(result.Lowball) + "\n\n"
+            : result.ColorUnreadable ? "I couldn’t verify the color. Prices are hidden because the color can change the value. Try an original tooltip showing the full hex code.\n\n"
+            : !result.FromMessage && result.Filters.ContainsKey("Color") ? "No reliable lowball price for this exact color.\n\n"
             : result.Filters.GetValueOrDefault("Stars") == StarReader.UnknownMasterStars
                 ? "No lowball price, the master star number could not be read. Try a screenshot with GUI scale 2 or higher.\n\n" : "";
         var countPrefix = result.CountIsLowerBound ? "at least " : "";
         var auctions = result.TotalCount switch
         {
-            null when result.FiltersUnavailable => "",
+            null when result.FiltersUnavailable || result.ColorUnreadable => "",
             null => "The BIN auctions could not be loaded. Open the search to try again.",
             0 when result.Filters.Count == 0 => "There is no active BIN auction for this item.",
             0 => "No active BIN auction matches all filters. Try removing some on the website.",
@@ -206,7 +264,7 @@ public class ScreenshotSearchCommand : InteractionModuleBase
             .WithTitle(Shorten(result.Item.Name, EmbedBuilder.MaxTitleLength))
             .WithUrl(result.Url)
             .WithDescription($"{title}{filters}\n\n{lowball}{auctions}\n\n{ReportDetection}")
-            .WithColor(Color.Green)
+            .WithColor(result.ColorUnreadable ? Color.Orange : Color.Green)
             .Build();
     }
 

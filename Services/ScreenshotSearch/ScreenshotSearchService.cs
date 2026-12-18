@@ -16,7 +16,7 @@ namespace Coflnet.DiscordBot.ScreenshotSearch;
 /// <param name="Lowball">What to pay when lowballing, null if there is no price for it</param>
 internal sealed record ScreenshotSearchResult(string Title, TooltipItem Item, IReadOnlyDictionary<string, string> Filters,
     IReadOnlyList<FilterNames.Entry> Shown, int HiddenCount, int? TotalCount, IReadOnlyList<ScreenshotSearchService.Auction> Cheapest, bool MatchesShown = false, Lowball? Lowball = null,
-    bool FiltersUnavailable = false, bool CountIsLowerBound = false)
+    bool FiltersUnavailable = false, bool CountIsLowerBound = false, bool ColorUnreadable = false, bool FromMessage = false)
 {
     internal string Url => ScreenshotSearchService.SearchUrl(Item.Tag, Filters);
     /// <summary>Only searches for the filters in <see cref="Shown"/></summary>
@@ -60,13 +60,14 @@ public sealed class ScreenshotSearchService
     /// <param name="userId">Whose lowball settings to use</param>
     /// <param name="settings">Which filters are the most valuable ones</param>
     /// <param name="cancellationToken">Stops the search</param>
-    /// <returns>null if there is no known item on the image</returns>
-    internal async Task<ScreenshotSearchResult?> Search(byte[] data, string userId, ScreenshotSearchSettings settings, CancellationToken cancellationToken)
+    /// <param name="description">Message text or image caption</param>
+    /// <returns>null if there is no known item</returns>
+    internal async Task<ScreenshotSearchResult?> Search(byte[] data, string userId, ScreenshotSearchSettings settings, CancellationToken cancellationToken, string? description = null)
     {
         await recognition.WaitAsync(cancellationToken);
         try
         {
-            return await SearchOne(data, userId, settings, cancellationToken);
+            return await SearchOne(data, userId, settings, cancellationToken, description);
         }
         finally
         {
@@ -74,11 +75,11 @@ public sealed class ScreenshotSearchService
         }
     }
 
-    private async Task<ScreenshotSearchResult?> SearchOne(byte[] data, string userId, ScreenshotSearchSettings settings, CancellationToken cancellationToken)
+    private async Task<ScreenshotSearchResult?> SearchOne(byte[] data, string userId, ScreenshotSearchSettings settings, CancellationToken cancellationToken, string? description)
     {
         var (image, lines, websiteStars) = await Task.Run<(TooltipImage?, List<TooltipReader.Line>, string?)>(() =>
         {
-            if (Pixels.Load(data) is not { } pixels)
+            if (data.Length == 0 || Pixels.Load(data) is not { } pixels)
                 return (null, [], null);
             if (SkyCryptReader.Read(pixels, cancellationToken) is { } tooltip)
                 return (null, tooltip.Lines, tooltip.Stars);
@@ -86,7 +87,9 @@ public sealed class ScreenshotSearchService
             return (image, TooltipReader.Read(image, cancellationToken), null);
         }, cancellationToken);
 
-        if (lines.Count == 0)
+        var fromMessage = data.Length == 0;
+        description ??= "";
+        if (fromMessage ? string.IsNullOrWhiteSpace(description) : lines.Count == 0)
             return null;
         if (catalog == null || DateTime.UtcNow >= refreshCatalog)
         {
@@ -97,41 +100,73 @@ public sealed class ScreenshotSearchService
             if (catalog == null)
                 throw new HttpRequestException("Item catalogue unavailable");
         }
-        foreach (var (title, run) in TooltipFilters.NameCandidates(lines))
+        var (colorSeen, color) = UpgradeReader.ReadColor(lines, image);
+        (TooltipItem Item, string Title)? match = null;
+        var stars = websiteStars;
+        if (fromMessage)
         {
-            var item = catalog.FindItem(title, TooltipFilters.IsFragged(run, UpgradeReader.IsDyed(lines)));
-            if (item == null)
-                continue;
-            var tag = Uri.EscapeDataString(item.Tag);
-            var optionsUrl = $"{apiUrl}/api/filter/options?itemTag={tag}";
-            var optionsTask = Cached(optionsUrl, TimeSpan.FromHours(1), async () =>
-                (await Get<List<FilterOption>>(optionsUrl, cancellationToken)).ToDictionary(o => o.Name, o => o.Options), cancellationToken);
+            match = catalog.FindDescription(description);
+            var codes = Regex.Matches(description, @"#([0-9a-fA-F]{6})\b").Select(m => m.Groups[1].Value.ToUpperInvariant()).Distinct().ToList();
+            color = codes.Count == 1 ? codes[0] : null;
+            colorSeen = codes.Count > 0;
+        }
+        else
+        {
+            foreach (var (name, run) in TooltipFilters.NameCandidates(lines))
+            {
+                if (catalog.FindItem(name, TooltipFilters.IsFragged(run, UpgradeReader.IsDyed(lines))) is not { } found)
+                    continue;
+                match = (found, name);
+                if (image != null)
+                    stars = StarReader.Read(run, image);
+                break;
+            }
+        }
+        if (match == null)
+            return null;
+        var (item, title) = match.Value;
+        // A caption can warn of an exotic even if its color line is missing. Never copy a code between attachments.
+        var colorUnreadable = color == null && (colorSeen || Regex.IsMatch(description, @"\b(dyed|glitched|exotic)\b", RegexOptions.IgnoreCase));
+        var tag = Uri.EscapeDataString(item.Tag);
+        var optionsUrl = $"{apiUrl}/api/filter/options?itemTag={tag}";
+        var optionsTask = Cached(optionsUrl, TimeSpan.FromHours(1), async () =>
+            (await Get<List<FilterOption>>(optionsUrl, cancellationToken)).ToDictionary(o => o.Name, o => o.Options), cancellationToken);
+        var slots = GemSlots.None;
+        if (!fromMessage)
+        {
             var detailsTask = CachedGet<ItemDetails>($"{apiUrl}/api/item/{tag}/details", TimeSpan.FromHours(1), cancellationToken);
             using var icons = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             icons.CancelAfter(TimeSpan.FromSeconds(4));
-            var slots = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, icons.Token, cancellationToken));
+            slots = await GemReader.Read(lines, image, (quality, type) => GetGemIcon(quality, type, icons.Token, cancellationToken));
             cancellationToken.ThrowIfCancellationRequested();
             if (slots.Count > 0)
                 item = item with { Slots = await GetSlots(item.Tag, cancellationToken) };
             item = item with { Tier = (await detailsTask)?.Tier };
-            var options = await optionsTask;
-            if (options == null || options.Count == 0)
-                return new(title, item, new Dictionary<string, string>(), [], 0, null, [], FiltersUnavailable: true);
-            var filters = TooltipFilters.Create(item, title, lines, slots, image == null ? websiteStars : StarReader.Read(run, image), options);
-            AddSkin(catalog, title, lines, options, filters);
-            var auctionsTask = FindAuctions(item.Tag, filters, cancellationToken);
-            var lowballTask = GetLowball(item, TooltipFilters.Rarity(title, lines) ?? item.Tier, filters, slots, userId, cancellationToken);
-            var prices = await CachedGet<Dictionary<string, long>>($"{apiUrl}/api/prices/neu", TimeSpan.FromMinutes(10), cancellationToken);
-            var all = FilterNames.Describe(filters, prices ?? []);
-            var shown = prices == null ? all.Take(settings.MaxFilters).ToList() : FilterNames.MostValuable(all, settings.MinCraftCost, settings.MaxFilters);
-            var auctions = await auctionsTask;
-            var matchesShown = auctions?.TotalCount == 0 && shown.Count > 0 && shown.Count < all.Count;
-            if (matchesShown)
-                auctions = await FindAuctions(item.Tag, shown.SelectMany(f => f.Filters), cancellationToken);
-            return new(title, item, filters, shown, all.Count - shown.Count, auctions?.TotalCount, auctions?.Items ?? [], matchesShown,
-                await lowballTask, CountIsLowerBound: auctions is { FromStore: false, Items.Count: 3 });
         }
-        return null;
+        var options = await optionsTask ?? [];
+        var filtersUnavailable = options.Count == 0;
+        if (filtersUnavailable && color == null)
+            return new(title, item, new Dictionary<string, string>(), [], 0, null, [], FiltersUnavailable: true, ColorUnreadable: colorUnreadable, FromMessage: fromMessage);
+        var filters = fromMessage || filtersUnavailable ? new Dictionary<string, string>()
+            : TooltipFilters.Create(item, title, lines, slots, stars, options);
+        if (color != null)
+            filters["Color"] = color;
+        if (!fromMessage)
+            AddSkin(catalog, title, lines, options, filters);
+        else
+            catalog.AddDescriptionFilters(description, item, options, filters);
+        var auctionsTask = colorUnreadable ? Task.FromResult<AuctionPage?>(null) : FindAuctions(item.Tag, filters, cancellationToken);
+        var lowballTask = fromMessage || colorUnreadable || filtersUnavailable ? Task.FromResult<Lowball?>(null)
+            : GetLowball(item, TooltipFilters.Rarity(title, lines) ?? item.Tier, filters, slots, userId, cancellationToken);
+        var prices = await CachedGet<Dictionary<string, long>>($"{apiUrl}/api/prices/neu", TimeSpan.FromMinutes(10), cancellationToken);
+        var all = FilterNames.Describe(filters, prices ?? []);
+        var shown = prices == null ? all.Take(settings.MaxFilters).ToList() : FilterNames.MostValuable(all, settings.MinCraftCost, settings.MaxFilters);
+        var auctions = await auctionsTask;
+        var matchesShown = auctions?.TotalCount == 0 && shown.Count > 0 && shown.Count < all.Count;
+        if (matchesShown)
+            auctions = await FindAuctions(item.Tag, shown.SelectMany(f => f.Filters), cancellationToken);
+        return new(title, item, filters, shown, all.Count - shown.Count, auctions?.TotalCount, auctions?.Items ?? [], matchesShown,
+            await lowballTask, FiltersUnavailable: filtersUnavailable, CountIsLowerBound: auctions is { FromStore: false, Items.Count: 3 }, ColorUnreadable: colorUnreadable, FromMessage: fromMessage);
     }
 
     /// <summary>The tooltip only has the name of the skin, the filter needs its id</summary>
@@ -183,7 +218,7 @@ public sealed class ScreenshotSearchService
                 new { jsonNbt = new { slots = new[] { ItemData.Create(item.Tag, rarity, filters, TooltipFilters.UnlockedSlots(item, slots)) } } }, cancellationToken);
             var settings = await settingsTask;
             var price = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<List<PriceEstimate?>>(cancellationToken))?.FirstOrDefault();
-            return price == null ? null : Lowball.Create(price, settings ?? new(), settings != null);
+            return price == null ? null : Lowball.Create(price, settings ?? new(), settings != null, filters.GetValueOrDefault("Color"));
         }
         // the search works without it
         catch (Exception e) when (!cancellationToken.IsCancellationRequested)

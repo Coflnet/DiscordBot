@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 
 namespace Coflnet.DiscordBot.ScreenshotSearch;
 
-internal sealed class ItemCatalog
+internal sealed partial class ItemCatalog
 {
     internal sealed record Entry(string Name, string Tag);
 

@@ -119,11 +119,18 @@ Other reports go to `Ekwav` for triage. A maintainer can assign the agent on Git
 If assignment or board placement fails, use the issue link in the confirmation to finish
 that step on GitHub. Running `/issue` again would create a duplicate.
 
-## Search with a screenshot
+## Search item on auctions
 
-Right-click a message with an item screenshot and select Apps > `Search item on auctions`. The private reply shows the
-recognized title, upgrades and cheapest matching Buy It Now (BIN) listings. Reveal the spoiler to review additional
-filters. If something is wrong, use the report link and include a cropped tooltip without private chat.
+Right-click a message with screenshots or an item description and select Apps > `Search item on auctions`.
+The bot checks up to ten images in order, including forwarded attachments. It skips unrelated images and labels each
+match by image number. The first five matches get detailed private replies and additional matches get search links.
+When no image matches, the bot searches the message text for one item and details such as stars, runes, skins and pet items.
+
+The private reply shows the recognized title, upgrades and cheapest matching Buy It Now (BIN) listings.
+Reveal the spoiler to review additional filters. Use the report link for mistakes and leave out private chat.
+Armor colors appear first and remain in the search even when other filters are relaxed. If a color is indicated
+but unreadable, the bot withholds price comparisons. It skips lowball estimates for text searches and for colors
+without a verified matching price.
 
 If Premium isn’t active, the bot checks again once a minute for ten minutes. When the purchase goes through,
 the search runs automatically and replaces the prompt in the same private reply.

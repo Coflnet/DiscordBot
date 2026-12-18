@@ -1,3 +1,4 @@
+using Coflnet.DiscordBot.Moderation;
 using Discord;
 using NUnit.Framework;
 
@@ -5,6 +6,17 @@ namespace Coflnet.Discord;
 
 public class ScreenshotPremiumTests
 {
+    [Test]
+    public void UsesDirectOrForwardedDescription()
+    {
+        var forwarded = RetentionTestSupport.Snapshot(RetentionTestSupport.Message(("Content", "Selling Goldor's Leggings")));
+        IUserMessage Message(string content) => RetentionTestSupport.Message(("Content", content),
+            ("ForwardedMessages", new List<MessageSnapshot> { forwarded }));
+
+        Assert.That(ScreenshotSearchCommand.FindDescription(Message("Selling Armor of Magma")), Is.EqualTo("Selling Armor of Magma"));
+        Assert.That(ScreenshotSearchCommand.FindDescription(Message("   ")), Is.EqualTo("Selling Goldor's Leggings"));
+    }
+
     [TestCase(0)]
     [TestCase(1)]
     [TestCase(10)]

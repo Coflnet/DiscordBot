@@ -112,7 +112,7 @@ internal static class StarReader
             var color = default(Rgb);
             for (; x < image.Width * 2; x++)
             {
-                var column = Enumerable.Range(0, Height).Select(y => Pixel(x, y)).Where(c => c.Max >= 150).ToList();
+                var column = Enumerable.Range(0, Height).Select(y => Pixel(x, y)).Where(c => c.Max >= 160).ToList();
                 if (column.Count == 0)
                     break;
                 ink += column.Count;
@@ -121,7 +121,7 @@ internal static class StarReader
             if (x == start)
                 continue;
             // a filled circle, letters and other symbols have less ink
-            if (x - start is < 12 or > 17 || ink < (x - start) * Height / 2)
+            if (x - start is < 12 or > 17 || ink < (x - start) * Height * 0.45)
                 break;
             colors.Add(color);
             last = start;
