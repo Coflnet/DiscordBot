@@ -29,65 +29,113 @@ public class ScreenshotSearchCommand : InteractionModuleBase
         this.userInfoUpdater = userInfoUpdater;
     }
 
-    [MessageCommand("Search item on auctions")]
+    [MessageCommand("Search item on auctions", RunMode.Async)]
     [IntegrationType(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)]
     [CommandContextType(InteractionContextType.PrivateChannel, InteractionContextType.BotDm, InteractionContextType.Guild)]
     public async Task SearchScreenshot(IMessage message)
     {
         await DeferAsync(ephemeral: true);
-        var account = await persistence.GetDiscordAccountInfo(Context.User.Id);
-        if (string.IsNullOrEmpty(account?.UserId))
-        {
-            await FollowupAsync("This needs premium. Please run `/update-mc-user` first to link your account.", ephemeral: true);
-            return;
-        }
-        if (account.ExpiresAt < DateTime.UtcNow)
-            await userInfoUpdater.UpdatePremiumTierAndSave(account);
-        if (account.AccountTier < AccountTier.PREMIUM)
-        {
-            await FollowupAsync($"Searching with a screenshot needs premium, you can get it on {ScreenshotSearchService.Website}/premium", ephemeral: true);
-            return;
-        }
-
         var url = FindImage(message);
         if (url == null)
         {
             await FollowupAsync("There is no png, jpg or webp image attached to this message.", ephemeral: true);
             return;
         }
+        var account = await WaitForPremium(
+            () => persistence.GetDiscordAccountInfo(Context.User.Id),
+            (info, token) => userInfoUpdater.UpdatePremiumTierAndSave(info, saveNegative: false, cancellationToken: token),
+            embed => ModifyOriginalResponseAsync(msg => msg.Embed = embed), TimeSpan.FromMinutes(1));
+        if (account == null)
+            return;
+
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         ScreenshotSearchResult? result;
         try
         {
             if (await images.DownloadIssueImage(url, timeout.Token) is not { } image)
             {
-                await FollowupAsync("The image could not be loaded. Try uploading it again.", ephemeral: true);
+                await ShowError("The image could not be loaded. Try uploading it again.");
                 return;
             }
             result = await search.Search(image.Data, account.UserId, ScreenshotSearchSettings.Load(account), timeout.Token);
         }
         catch (Exception e) when (e is OperationCanceledException or HttpRequestException or JsonException or IOException)
         {
-            await FollowupAsync("The screenshot search could not finish. Please try again.", ephemeral: true);
+            await ShowError("The screenshot search could not finish. Please try again.");
             return;
         }
         if (result == null)
         {
-            await FollowupAsync("Could not find an item on this image. Try an original screenshot with the whole item description. "
-                + $"Cropping it to the description can help.\n\n{ReportDetection}", ephemeral: true);
+            await ShowError("Could not find an item on this image. Try an original screenshot with the whole item description. "
+                + $"Cropping it to the description can help.\n\n{ReportDetection}");
             return;
         }
         var embed = CreateEmbed(result);
         var buttons = CreateButtons(result);
         var otherFilters = OtherFilters(result);
         var details = otherFilters.Count == 0 ? null : "Other recognized filters · " + Format.Spoiler(string.Join(", ", otherFilters.Select(EscapeText)));
-        if (details?.Length > DiscordConfig.MaxMessageSize)
+        using var file = details?.Length > DiscordConfig.MaxMessageSize
+            ? new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', otherFilters))) : null;
+        await ModifyOriginalResponseAsync(msg =>
         {
-            using var file = new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', otherFilters)));
-            await FollowupWithFileAsync(file, "other-recognized-filters.txt", embed: embed, components: buttons, ephemeral: true);
-            return;
+            msg.Embed = embed;
+            msg.Components = buttons;
+            msg.AllowedMentions = AllowedMentions.None;
+            if (file != null)
+                msg.Attachments = new[] { new FileAttachment(file, "other-recognized-filters.txt") };
+            else if (details != null)
+                msg.Content = details;
+        });
+    }
+
+    private Task ShowError(string text) => ModifyOriginalResponseAsync(msg =>
+        msg.Embed = new EmbedBuilder().WithDescription(text).WithColor(Color.Orange).Build());
+
+    internal static async Task<DiscordAccountInfo?> WaitForPremium(Func<Task<DiscordAccountInfo?>> load,
+        Func<DiscordAccountInfo, CancellationToken, Task> refresh, Func<Embed, Task> show, TimeSpan interval)
+    {
+        using var timer = new PeriodicTimer(interval);
+        const int retries = 10;
+        for (var remaining = retries; ; remaining--)
+        {
+            var account = await load();
+            if (string.IsNullOrEmpty(account?.UserId))
+            {
+                await show(new EmbedBuilder().WithDescription("Run `/update-mc-user` to link your account, then try the search again.").Build());
+                return null;
+            }
+
+            // A cached negative can be 15 minutes old. Only trust an unexpired paid tier.
+            bool Active() => account.AccountTier >= AccountTier.PREMIUM && account.ExpiresAt > DateTime.UtcNow;
+            var unavailable = false;
+            if (!Active())
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                try
+                {
+                    await refresh(account, timeout.Token);
+                }
+                catch (Exception e) when (e is Coflnet.Payments.Client.Client.ApiException or HttpRequestException or OperationCanceledException)
+                {
+                    unavailable = true;
+                }
+            }
+            if (!unavailable && Active())
+            {
+                if (remaining < retries)
+                    await show(new EmbedBuilder().WithDescription("Premium is active. Reading your screenshot…").WithColor(Color.Green).Build());
+                return account;
+            }
+
+            var status = unavailable ? "I couldn’t check your Premium status."
+                : $"Screenshot search requires [Premium]({ScreenshotSearchService.Website}/premium).";
+            var next = remaining == 0 ? "Automatic checks have ended. Run the search again once Premium is active."
+                : $"I’ll check every minute and run your search as soon as Premium is active. Checks remaining · {remaining}";
+            await show(new EmbedBuilder().WithDescription($"{status}\n\n{next}").WithColor(Color.Orange).Build());
+            if (remaining == 0)
+                return null;
+            await timer.WaitForNextTickAsync();
         }
-        await FollowupAsync(text: details, embed: embed, components: buttons, allowedMentions: AllowedMentions.None, ephemeral: true);
     }
 
     [SlashCommand("screenshot-search-settings", "Choose which filters of a screenshot search count as valuable")]

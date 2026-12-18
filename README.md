@@ -125,6 +125,9 @@ Right-click a message with an item screenshot and select Apps > `Search item on 
 recognized title, upgrades and cheapest matching Buy It Now (BIN) listings. Reveal the spoiler to review additional
 filters. If something is wrong, use the report link and include a cropped tooltip without private chat.
 
+If Premium isn’t active, the bot checks again once a minute for ten minutes. When the purchase goes through,
+the search runs automatically and replaces the prompt in the same private reply.
+
 The bot processes one screenshot at a time. It matches item names and skins locally against SkyApi's cached `/api/items`
 catalogue, trying exact names before Levenshtein matching. If a refresh fails it keeps the last good catalogue.
 Only item tags and recognized modifiers go to the auction and pricing APIs. If a preview is unavailable the search

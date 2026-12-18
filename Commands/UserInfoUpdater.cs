@@ -62,10 +62,10 @@ public class UserInfoUpdater
         return ignName;
     }
 
-    public async Task UpdatePremiumTierAndSave(DiscordAccountInfo existing)
+    public async Task UpdatePremiumTierAndSave(DiscordAccountInfo existing, bool saveNegative = true, CancellationToken cancellationToken = default)
     {
-        var owning = await userApi.UserUserIdOwnsUntilPostAsync(existing.UserId, requestBody: ["premium", "premium-plus"]);
-        if (owning.TryGetValue("premium-plus", out var premPlus) && premPlus > DateTime.UtcNow)
+        var owning = await userApi.UserUserIdOwnsUntilPostAsync(existing.UserId, requestBody: ["premium", "premium_plus"], cancellationToken: cancellationToken);
+        if (owning.TryGetValue("premium_plus", out var premPlus) && premPlus > DateTime.UtcNow)
         {
             existing.AccountTier = AccountTier.PREMIUM_PLUS;
             existing.ExpiresAt = premPlus;
@@ -77,6 +77,8 @@ public class UserInfoUpdater
         }
         else
         {
+            if (!saveNegative)
+                return;
             existing.AccountTier = AccountTier.NONE;
             existing.ExpiresAt = DateTime.UtcNow + TimeSpan.FromMinutes(15);
         }
