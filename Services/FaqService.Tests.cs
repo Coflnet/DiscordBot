@@ -18,7 +18,7 @@ public class FaqServiceTests
         Assert.That(logger.Entries, Has.Some.Contain("help"));
     }
 
-    private sealed class CapturingLogger<T> : ILogger<T>
+    internal sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<string> Entries { get; } = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

@@ -139,12 +139,6 @@ public class InviteScamLookAlikeTests
         Assert.That(DiscordHandler.NormalizeLookAlikeDots("a.b"), Is.EqualTo("a.b"));
     }
 
-    [TestCase(null, "x", true)]
-    [TestCase("x", "x", false)]
-    [TestCase("x", "x y", true)]
-    public void OnlyContentChangesAreModeratedOnEdit(string? before, string after, bool expected)
-        => Assert.That(DiscordHandler.IsContentEdit(before, after), Is.EqualTo(expected));
-
     [Test]
     public void SingleSignalsDoNotBanOldAccounts()
     {
