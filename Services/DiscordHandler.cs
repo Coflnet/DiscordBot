@@ -199,8 +199,8 @@ public partial class DiscordHandler : BackgroundService
     }
 
     /// <summary>Edits that keep the content (embed unfurls, pins) need no new moderation pass.</summary>
-    internal static bool IsContentEdit(string? contentBefore, string contentAfter)
-        => contentBefore == null || contentBefore != contentAfter;
+    internal static bool IsContentEdit(SocketMessage after)
+        => after.EditedTimestamp != null; // embed unfurls and pins carry no edit time
 
     // One-word spam tracking per user (ported from Node.js bot)
     private readonly ConcurrentDictionary<ulong, DateTime> _oneWordMessageTimes = new();
@@ -852,7 +852,7 @@ public partial class DiscordHandler : BackgroundService
     {
         RetainForModeration(after, isUpdate: true);
         TrackLinkPost(after);
-        if (!IsContentEdit(before.HasValue ? before.Value.Content : null, after.Content))
+        if (!IsContentEdit(after))
             return Task.CompletedTask;
         return ModerateEditedMessage(after);
     }
