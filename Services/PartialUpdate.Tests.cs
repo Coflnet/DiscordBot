@@ -32,4 +32,10 @@ public class PartialUpdateTests
             Assert.That(MessageRetention.IsCompleteUpdate(full.Content, full.Timestamp), Is.True);
         });
     }
+
+    [TestCase("\"edited_timestamp\":null,\"embeds\":[{\"type\":\"link\",\"url\":\"https://discord.gg/complaint\"}]", false)]
+    [TestCase("\"edited_timestamp\":null,\"pinned\":true", false)]
+    [TestCase("\"edited_timestamp\":\"2026-11-30T01:01:00+00:00\"", true)]
+    public void OnlyEditsAreModeratedAgain(string update, bool moderated)
+        => Assert.That(DiscordHandler.IsContentEdit(Deserialize("{" + update + "}")), Is.EqualTo(moderated));
 }
