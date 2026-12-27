@@ -80,11 +80,11 @@ public partial class DiscordHandler : BackgroundService
     // Look-alike dots (U+FF61, U+FF0E, U+3002) used to evade link filters.
     private static readonly char[] LookAlikeDots = ['\uFF61', '\uFF0E', '\u3002'];
 
-    // A look-alike dot in a URL: inside an http(s):// or www token, or with the TLD directly followed by "/".
-    // Plain chat like "hi。im new" or "sold for 5m。nice" must not match.
+    // A look-alike dot in a URL: in the host after http(s):// or www., or before a known TLD directly followed by "/".
+    // Plain chat like "hi。im new" or "ok。and/or" must not match, so keep words like "me" or "app" out of the TLDs.
     private static readonly Regex ObfuscatedLinkRegex = new(
-        @"(?:https?://|www)\S*[A-Za-z0-9-][\uFF61\uFF0E\u3002][A-Za-z]{2,10}(?![A-Za-z])"
-            + @"|[A-Za-z0-9-][\uFF61\uFF0E\u3002][A-Za-z]{2,10}/",
+        @"(?:https?://|www[.\uFF61\uFF0E\u3002])[^\s/]*[A-Za-z0-9-][\uFF61\uFF0E\u3002][A-Za-z]{2,10}(?![A-Za-z])"
+            + @"|[A-Za-z0-9-][\uFF61\uFF0E\u3002](?:com|net|org|gg|ly|gd|at|cc|gy|io|co|xyz|ru)/",
         RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
 
     // A discord invite with optional scheme; "host" ends where the invite path starts.

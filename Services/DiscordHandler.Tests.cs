@@ -76,8 +76,17 @@ public class InviteScamLookAlikeTests
     [TestCase("ok\uFF0Ethanks", false)]
     [TestCase("sold for 5m\u3002nice", false)]
     [TestCase("price 100k\u3002ok", false)]
+    [TestCase("ok\u3002and/or", false)]
+    [TestCase("yes\uFF0Ehe/she", false)]
+    [TestCase("\u4E86ok\uFF61buy/sell", false)]
+    [TestCase("ok\u3002me/you", false)]
+    [TestCase("wwww\u3002gg", false)]
+    [TestCase("https://sky.coflnet.com/item/STING\u3002thanks", false)]
     [TestCase("www\uFF61site\uFF61com", true)]
     [TestCase("rebrand\uFF61ly/x", true)]
+    [TestCase("shorturl\uFF61at/x", true)]
+    [TestCase("discord\u3002gg/x", true)]
+    [TestCase("https://evil\u3002shop/x", true)]
     [TestCase("", false)]
     [TestCase(null, false)]
     public void ObfuscatedLinkSignal(string? content, bool expected)
@@ -116,6 +125,11 @@ public class InviteScamLookAlikeTests
     [Test]
     public void RecentJoinWithStrongSignalBans()
         => Assert.That(DiscordHandler.ShouldBanInviteScam("0P\u00A3N", Now.AddHours(-1), Now), Is.True);
+
+    // Regression: a CJK full stop in plain chat counted as an obfuscated link.
+    [Test]
+    public void RecentJoinWithCjkFullStopDoesNotBan()
+        => Assert.That(DiscordHandler.ShouldBanInviteScam("ok\u3002and/or", Now.AddHours(-1), Now), Is.False);
 
     [Test]
     public void WeakPhraseWithScamLinkBansOldAccount()
