@@ -6,7 +6,7 @@ COPY . .
 RUN dotnet test
 RUN dotnet publish -c release -o /app
 
-FROM ubuntu:noble AS voice-native
+FROM ubuntu:resolute@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS voice-native
 ARG TARGETARCH
 ARG LIBDAVE_VERSION=1.1.1
 RUN apt-get update \
