@@ -97,7 +97,7 @@ public class CreatorReviewCommandsTests
         Assert.That(module.SlashCommands.Select(item => item.Name),
             Is.EquivalentTo(new[]
                 { "apply", "balance", "review", "request-guardian", "set-status", "show",
-                    "payout-request", "payout-complete", "payout-status" }));
+                    "payout-request", "payout-check", "payout-complete", "payout-status", "payout-help" }));
         Assert.That(module.SlashCommands.Single(item => item.Name == "balance").Parameters,
             Is.Empty, "Creators must only query their own linked account.");
         var review = module.SlashCommands.Single(item => item.Name == "review");

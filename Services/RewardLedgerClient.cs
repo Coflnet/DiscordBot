@@ -13,37 +13,31 @@ public sealed class RewardLedgerClient(
     HttpClient http,
     IConfiguration configuration)
 {
-    public async Task<RewardGrantResult> Record(
+    public Task<RewardGrantResult> Record(
         RewardGrantRequest reward,
-        CancellationToken cancellationToken = default)
-    {
-        var (baseUri, token) = Credentials("WRITE_TOKEN");
-        using var request = new HttpRequestMessage(
-            HttpMethod.Post,
-            new Uri(baseUri, "/api/rewards/entries"));
-        request.Headers.Authorization = new AuthenticationHeaderValue(
-            "Bearer", token);
-        request.Content = JsonContent.Create(reward);
-        using var response = await http.SendAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<RewardGrantResult>(
-            cancellationToken: cancellationToken)
-            ?? throw new InvalidOperationException(
-                "Reward ledger returned an empty response.");
-    }
+        CancellationToken cancellationToken = default) =>
+        Post(reward, "WRITE_TOKEN", cancellationToken);
 
     /// <summary>
-    /// Appends a PayoutRequest or Payout entry, which the ledger authorises
-    /// with its separate payout token instead of the write token.
+    /// Appends a PayoutRequest, Payout or PayoutReview entry, which the ledger
+    /// authorises with its separate payout token instead of the write token.
     /// </summary>
-    public async Task<RewardGrantResult> RecordPayout(
+    public Task<RewardGrantResult> RecordPayout(
         RewardGrantRequest reward,
         CancellationToken cancellationToken = default)
     {
-        if (reward.Kind is not (4 or 5))
+        if (reward.Kind is not (4 or 5 or 7))
             throw new ArgumentException(
-                "Only payout requests and payouts use the payout token.", nameof(reward));
-        var (baseUri, token) = Credentials("PAYOUT_TOKEN");
+                "Only payout requests, payouts and payout reviews use the payout token.", nameof(reward));
+        return Post(reward, "PAYOUT_TOKEN", cancellationToken);
+    }
+
+    private async Task<RewardGrantResult> Post(
+        RewardGrantRequest reward,
+        string tokenKey,
+        CancellationToken cancellationToken)
+    {
+        var (baseUri, token) = Credentials(tokenKey);
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
             new Uri(baseUri, "/api/rewards/entries"));
@@ -52,18 +46,23 @@ public sealed class RewardLedgerClient(
         request.Content = JsonContent.Create(reward);
         using var response = await http.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
-        {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (body.Length > 300)
-                body = body[..300];
-            throw new HttpRequestException(
-                $"Reward ledger rejected the entry ({(int)response.StatusCode}): {body}",
-                null, response.StatusCode);
-        }
+            throw await Rejection(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<RewardGrantResult>(
             cancellationToken: cancellationToken)
             ?? throw new InvalidOperationException(
                 "Reward ledger returned an empty response.");
+    }
+
+    private static async Task<HttpRequestException> Rejection(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (body.Length > 300)
+            body = body[..300];
+        return new HttpRequestException(
+            $"Reward ledger rejected the entry ({(int)response.StatusCode}): {body}",
+            null, response.StatusCode);
     }
 
     /// <summary>Our company details for self-billing invoices; null unless all are configured.</summary>
@@ -140,7 +139,7 @@ public record RewardGrantRequest(
 
 public record RewardGrantResult(RewardGrantEntry Entry, bool Created);
 
-public record RewardGrantEntry(Guid Id);
+public record RewardGrantEntry(Guid Id, DateTime CreatedAt = default);
 
 public record RewardBalanceInfo(
     string RewardAccountId,
@@ -158,4 +157,5 @@ public record RewardLedgerEntryInfo(
     long RemunerationEurCents,
     string Reason,
     DateTime CreatedAt,
-    Guid? RelatedEntryId = null);
+    Guid? RelatedEntryId = null,
+    string? DetailsJson = null);

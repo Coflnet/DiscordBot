@@ -53,9 +53,43 @@ transfer, the bank details and the requester. The invoice number is generated
 Name, address and bank details appear only in the PDF and those messages; they are never
 stored, logged or sent to the ledger. Reviewer only: `/creator payout-status user:` shows
 a creator's balance, whether the threshold is reached, the amount payable, the reviewed
-tax route/country and open payout requests.
-`/creator payout-complete user: payment_reference: [invoice_number:]` (the number may be omitted when the creator has exactly one open request; several open requests are listed; payment reference for example
-`paypal:TXID`) appends the matching `Payout` and reports the new balance.
+tax route/country and open payout requests, each as `not checked` or `approved on <date>` with the next step.
+`/creator payout-help` explains the steps in Discord: reviewers see the seven checks, creators see how to request a payout.
+
+Payout check (required by German tax rules): the reviewer checks every request by hand and
+records the result **before** sending money. Order: check, `/creator payout-check`, pay,
+`/creator payout-complete`.
+`/creator payout-check user: decision: invoice_number: [identity: sales: amount: payee_account: sanctions: tax: rights:] [tax_statement:] [note:]`
+(reviewer only). Both decisions require the invoice number from the request. The seven checks:
+
+1. `identity`: the name matches the verified creator and the approval is still valid.
+2. `sales`: the sales are genuine; no self-purchases, linked accounts, open refunds or chargebacks.
+3. `amount`: the amount matches the ledger.
+4. `payee_account`: the bank/PayPal account belongs to the creator.
+5. `sanctions`: the sanctions list was checked, no hit.
+6. `tax`: tax residence, document route and yearly total were checked.
+7. `rights`: no open rights or rule violation on the sold configs.
+
+`decision: approve` needs all seven set to true and a still valid onboarding review. If the
+reviewed residence or tax residence is not `DE`, `tax_statement` is required too: a reference
+(never the content) to the creator's written statement on tax residence, entitlement to the fees,
+no German business establishment, and whether they act as a business. The approval is stored as
+ledger kind 7 (payout token) with the onboarding review ID and can be recorded once per request.
+If the review changes, reject the unpaid request and ask for a new one. The bot cannot approve
+requests with tax residence `NC` because it records no withholding.
+`decision: reject` needs a `note` with the reason and appends a `Cancellation`, which releases
+the reserved amount; an approved request can still be rejected before payment. The creator is not
+messaged automatically. Do not enter personal data in `note`; it is stored in the ledger.
+SkyReferral must support kind 7 before this bot version is used, otherwise approvals are refused
+and no payout can be completed.
+
+`/creator payout-complete user: payment_reference: [invoice_number:] [paid_on:]` (the number may be omitted when the creator has exactly one open request; several open requests are listed; payment reference for example
+`paypal:TXID`) is refused without a recorded approval. It appends the matching `Payout` and reports
+the new balance. `paid_on` (yyyy-MM-dd) is the day the money was sent, default today in
+Europe/Berlin; future days and days before the request are refused. A day before the recorded
+approval is booked, with a warning that the payment preceded the check.
+
+A rejected creator can file again the same day; the generated number then gets the suffix `-2`, `-3`, ...
 Configure `REWARDS:PAYOUT_TOKEN` (min 32 characters, separate from the write
 token). The payer is always Coflnet GmbH; `CREATOR_PAYOUT:ISSUER_NAME`,
 `ISSUER_ADDRESS` and `ISSUER_VAT_ID` default to its details in `appsettings.json`.

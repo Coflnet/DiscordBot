@@ -40,10 +40,13 @@ public static class BotTelemetry
         return lower == "key" || lower.EndsWith("key") || SensitiveFragments.Any(lower.Contains);
     }
 
-    // Moderators paste scam messages into this option, they must not reach traces.
+    // Moderators paste scam messages, creators enter bank, tax and residence data. Neither may reach traces.
     public static bool IsRedactedOption(string commandName, string optionName) =>
-        commandName == Coflnet.DiscordBot.Moderation.MessageHistoryCommands.CommandName
-        && optionName == Coflnet.DiscordBot.Moderation.MessageHistoryCommands.BeforeOptionName;
+        (commandName == Coflnet.DiscordBot.Moderation.MessageHistoryCommands.CommandName
+            && optionName == Coflnet.DiscordBot.Moderation.MessageHistoryCommands.BeforeOptionName)
+        || (commandName == "creator"
+            && !optionName.EndsWith(".user", StringComparison.Ordinal)
+            && !optionName.EndsWith(".decision", StringComparison.Ordinal));
 
     public static string FormatValue(string? value)
     {

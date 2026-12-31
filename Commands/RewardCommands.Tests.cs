@@ -288,4 +288,19 @@ public class RewardCommandsTests
             };
         }
     }
+
+    [Test]
+    public void QuerySummaryFitsOneMessageWithTenLongEntries()
+    {
+        var entries = Enumerable.Range(0, 10).Select(i => new RewardLedgerEntryInfo(
+            Guid.NewGuid(), $"discord:payout-review:SB-20261010-ABCDEF-{i}:rejected", 6, 0,
+            new string((char)('a' + i), 300), new DateTime(2026, 10, 1).AddDays(i))).ToList();
+
+        var summary = RewardCommands.QuerySummary(
+            new string('x', 128), new("a", "EUR", 0, 0, 0, 0, 7000), entries);
+
+        Assert.That(summary.Length, Is.LessThanOrEqualTo(2000));
+        Assert.That(summary, Does.Contain(new string('j', 79) + "…"), "newest first, reason shortened");
+        Assert.That(summary, Does.Not.Contain(new string('j', 81)));
+    }
 }
