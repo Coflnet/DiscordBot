@@ -46,10 +46,10 @@ public class CreatorPayoutCommandsTests
             Assert.That(commands["payout-complete"].Parameters.Select(p => p.Name),
                 Is.EqualTo(new[] { "user", "payment_reference", "invoice_number", "paid_on" }));
             Assert.That(commands["payout-check"].Parameters.Select(p => p.Name), Is.EqualTo(new[]
-                { "user", "decision", "identity", "sales", "amount", "payee_account", "sanctions", "tax", "rights",
-                    "tax_statement", "note", "invoice_number" }));
+                { "user", "decision", "invoice_number", "identity", "sales", "amount", "payee_account", "sanctions",
+                    "tax", "rights", "tax_statement", "note" }));
             Assert.That(commands["payout-check"].Parameters.Where(p => p.IsRequired).Select(p => p.Name),
-                Is.EqualTo(new[] { "user", "decision" }));
+                Is.EqualTo(new[] { "user", "decision", "invoice_number" }));
             Assert.That(commands["payout-check"].Parameters.All(p => p.Description.Length <= 100), Is.True);
             Assert.That(commands["payout-check"].Parameters.Single(p => p.Name == "decision").Choices.Select(c => c.Value),
                 Is.EqualTo(new[] { "approve", "reject" }));
@@ -351,6 +351,8 @@ public class CreatorPayoutCommandsTests
         {
             Assert.That(CreatorPayoutDocumentService.FindOpenRequest([request], "SB-1").Request, Is.EqualTo(request));
             Assert.That(CreatorPayoutDocumentService.FindOpenRequest([request, paid], "SB-1").Error, Does.Contain("already"));
+            Assert.That(CreatorPayoutDocumentService.FindOpenRequest(
+                [request, Cancelled(request), Req("discord:payout-request:SB-1-2")], "SB-1").Request, Is.Null);
             Assert.That(CreatorPayoutDocumentService.FindOpenRequest([], "SB-1").Error, Does.Contain("No payout request"));
         });
     }
@@ -529,9 +531,12 @@ public class CreatorPayoutCommandsTests
     private static readonly PayoutChecks AllChecks = new(true, true, true, true, true, true, true);
     private static readonly DateTime Now = new(2026, 10, 10, 12, 0, 0, DateTimeKind.Utc);
 
+    private static readonly Guid ReviewId = Guid.NewGuid();
+
     private static CreatorReview Resident(string residence, string taxResidence) =>
         Review(CreatorOnboardingStatus.Approved, CreatorTaxDocumentRoute.UkSelfBilling) with
         {
+            Id = ReviewId,
             ResidenceCountry = residence,
             TaxResidenceCountry = taxResidence
         };
@@ -607,12 +612,12 @@ public class CreatorPayoutCommandsTests
     public void CheckDetailsJsonHasExactlyTheContractKeys()
     {
         using var full = JsonDocument.Parse(CreatorPayoutReview.DetailsJson(
-            "approve", 5, AllChecks.Codes(), " mail:1 ", " ok "));
-        using var rejected = JsonDocument.Parse(CreatorPayoutReview.DetailsJson("reject", 5, [], "", "why"));
+            new("approve", AllChecks, " mail:1 ", " ok "), 5, ReviewId));
+        using var rejected = JsonDocument.Parse(CreatorPayoutReview.DetailsJson(new("reject", new(), "", "why"), 5));
         Assert.Multiple(() =>
         {
             Assert.That(full.RootElement.EnumerateObject().Select(p => p.Name), Is.EqualTo(new[]
-                { "decision", "reviewerDiscordId", "checks", "taxStatementReference", "note" }));
+                { "decision", "reviewerDiscordId", "checks", "onboardingReviewId", "taxStatementReference", "note" }));
             Assert.That(full.RootElement.GetProperty("decision").GetString(), Is.EqualTo("approved"));
             Assert.That(full.RootElement.GetProperty("reviewerDiscordId").GetString(), Is.EqualTo("5"));
             Assert.That(full.RootElement.GetProperty("checks").GetArrayLength(), Is.EqualTo(7));
@@ -681,7 +686,7 @@ public class CreatorPayoutCommandsTests
         var approval = Approval(first.Id, new DateTime(2026, 10, 10, 23, 30, 0, DateTimeKind.Unspecified));
         var text = CreatorPayoutMessages.StatusReply(
             new("a", "EUR", 0, 14000, 14000, 0, 7000),
-            Review(CreatorOnboardingStatus.Approved, CreatorTaxDocumentRoute.UkSelfBilling), [first, second, approval]);
+            Resident("GB", "GB"), [first, second, approval]);
         Assert.That(text, Does.Contain("`discord:payout-request:SB-1` 70.00 EUR: approved on 2026-10-11. Next: pay if not done yet, then `/creator payout-complete`")
             .And.Contain("`discord:payout-request:SB-2` 70.00 EUR: not checked. Next: check it, then `/creator payout-check`; do not pay yet"));
     }
@@ -780,7 +785,7 @@ public class CreatorPayoutCommandsTests
         LedgerStub handler, string decision, OpenPayout payout, PayoutChecks checks,
         params RewardLedgerEntryInfo[] ledger) =>
         CreatorPayoutCheckFlow.Decide(Ledger(handler), payout,
-            new(decision, checks, "", decision == "reject" ? "self purchases" : "", "SB-1"), 5,
+            new(decision, checks, "", decision == "reject" ? "self purchases" : ""), 5,
             ledger, () => Task.FromResult<CreatorReview?>(Resident("DE", "DE") with { ValidUntilUtc = null }));
 
     private static OpenPayout Payout() => new("a", Req("discord:payout-request:SB-1"), "SB-1");
@@ -809,6 +814,11 @@ public class CreatorPayoutCommandsTests
             Assert.That(reply, Does.Contain(decision == "approve" ? "**Approved**" : "**Rejected**").And.Contain("70.00 EUR"));
             if (decision == "reject")
                 Assert.That(reply, Does.Contain("only if no money was sent yet"));
+            else
+            {
+                using var details = JsonDocument.Parse(root.GetProperty("detailsJson").GetString()!);
+                Assert.That(details.RootElement.GetProperty("onboardingReviewId").GetGuid(), Is.EqualTo(ReviewId));
+            }
         });
     }
 
@@ -831,6 +841,39 @@ public class CreatorPayoutCommandsTests
             Assert.That(fresh, Does.StartWith("Not approved"));
             Assert.That(handler.Body, Is.Null, "none of these may write to the ledger");
         });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ChangedOrMissingOnboardingIdRequiresANewRequest(bool missing)
+    {
+        var handler = new LedgerStub(System.Net.HttpStatusCode.OK, Created);
+        var payout = Payout();
+        var approval = Approval(payout.Request.Id, Now) with
+        {
+            DetailsJson = missing ? "{}" : JsonSerializer.Serialize(new { onboardingReviewId = Guid.NewGuid() })
+        };
+        var status = CreatorPayoutMessages.StatusReply(new("a", "EUR", 0, 7000, 7000, 0, 7000),
+            Resident("DE", "DE"), [payout.Request, approval]);
+        var retry = await Decide(handler, "approve", payout, AllChecks, approval);
+        Assert.That(status, Does.Contain("new request").And.Not.Contain("Next: pay"));
+        Assert.That(retry, Does.Contain("new request").And.Not.Contain("Next step: pay"));
+        Assert.That(handler.Body, Is.Null);
+    }
+
+    [TestCase("")]
+    [TestCase("file:1")]
+    public async Task WithholdingStopsApproval(string statement)
+    {
+        var handler = new LedgerStub(System.Net.HttpStatusCode.OK, Created);
+        var review = Resident("DE", "NC") with
+        {
+            SellerType = CreatorSellerType.Individual, TaxDocumentRoute = CreatorTaxDocumentRoute.Statement
+        };
+        var reply = await CreatorPayoutCheckFlow.Decide(Ledger(handler), Payout(),
+            new("approve", AllChecks, statement, ""), 5, [], () => Task.FromResult<CreatorReview?>(review));
+        Assert.That(reply, Does.Contain("withholding").And.Not.Contain("tax_statement").And.Not.Contain("Next step: pay"));
+        Assert.That(handler.Body, Is.Null);
     }
 
     private static RewardLedgerEntryInfo Cancelled(RewardLedgerEntryInfo request) =>
@@ -970,6 +1013,7 @@ public class CreatorPayoutCommandsTests
         Assert.Multiple(() =>
         {
             Assert.That(steps.Select(step => text.IndexOf(step, StringComparison.Ordinal)), Is.Ordered.And.All.GreaterThan(0));
+            Assert.That(text, Does.Contain("`invoice_number`"));
             foreach (var check in new PayoutChecks().Missing())
                 Assert.That(text, Does.Contain($"\n- {check}"));
             Assert.That(text, Has.Length.LessThanOrEqualTo(CreatorPayoutHelp.MaxMessageLength));
@@ -1007,7 +1051,8 @@ public class CreatorPayoutCommandsTests
     }
 
     private static RewardLedgerEntryInfo Approval(Guid requestId, DateTime at) =>
-        new(Guid.NewGuid(), "discord:payout-review:SB-1", 7, 0, "r", at, requestId);
+        new(Guid.NewGuid(), "discord:payout-review:SB-1", 7, 0, "r", at, requestId,
+            JsonSerializer.Serialize(new { onboardingReviewId = ReviewId }));
 
     private static RewardLedgerClient Ledger(HttpMessageHandler handler) => new(
         new HttpClient(handler),

@@ -157,4 +157,5 @@ public record RewardLedgerEntryInfo(
     long RemunerationEurCents,
     string Reason,
     DateTime CreatedAt,
-    Guid? RelatedEntryId = null);
+    Guid? RelatedEntryId = null,
+    string? DetailsJson = null);

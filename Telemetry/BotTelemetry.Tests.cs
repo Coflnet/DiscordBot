@@ -41,6 +41,26 @@ public class BotTelemetryTests
         });
     }
 
+    [TestCase("payout-check.tax_statement", true)]
+    [TestCase("payout-check.note", true)]
+    [TestCase("payout-request.name", true)]
+    [TestCase("payout-request.address", true)]
+    [TestCase("payout-request.bank_details", true)]
+    [TestCase("payout-request.vat_id", true)]
+    [TestCase("payout-complete.payment_reference", true)]
+    [TestCase("payout-complete.invoice_number", true)]
+    [TestCase("payout-complete.paid_on", true)]
+    [TestCase("apply.application", true)]
+    [TestCase("review.tax-residence", true)]
+    [TestCase("payout-check.user", false)]
+    [TestCase("payout-check.decision", false)]
+    public void CreatorOptionsAreRedacted(string name, bool redact)
+    {
+        var tags = BotTelemetry.BuildTags(Info((name, "example")) with { Name = "creator" });
+        Assert.That(tags.Single(t => t.Key == "discord.option." + name).Value,
+            Is.EqualTo(redact ? "[redacted]" : "example"));
+    }
+
     [TestCase("token")]
     [TestCase("ReviewToken")]
     [TestCase("api_key")]

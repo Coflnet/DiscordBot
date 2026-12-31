@@ -158,9 +158,10 @@ public static class CreatorPayoutMessages
     private static string NextStep(
         IEnumerable<RewardLedgerEntryInfo> ledger, Guid requestId, CreatorReview? review)
     {
-        if (CreatorPayoutReview.FindApproval(ledger, requestId) == null)
+        var approval = CreatorPayoutReview.FindApproval(ledger, requestId);
+        if (approval == null)
             return "Next: check it, then `/creator payout-check`; do not pay yet";
-        return CreatorPayoutDocumentService.ValidateOnboarding(review, DateTime.UtcNow) is { } invalid
+        return CreatorPayoutReview.PaymentBlocker(review, DateTime.UtcNow, approval) is { } invalid
             ? $"**Do not pay**: {invalid}"
             : "Next: pay if not done yet, then `/creator payout-complete`";
     }

@@ -2,7 +2,7 @@ namespace Coflnet.Discord;
 
 /// <summary>What the reviewer entered in `/creator payout-check`.</summary>
 public sealed record PayoutCheckInput(
-    string Decision, PayoutChecks Checks, string TaxStatement, string Note, string InvoiceNumber);
+    string Decision, PayoutChecks Checks, string TaxStatement, string Note);
 
 /// <summary>The open payout request a check applies to.</summary>
 public sealed record OpenPayout(string AccountId, RewardLedgerEntryInfo Request, string InvoiceNumber);
@@ -30,7 +30,7 @@ public static class CreatorPayoutCheckFlow
         CreatorReview? review)
     {
         var existing = CreatorPayoutReview.FindApproval(ledger, payout.Request.Id);
-        var blockers = CreatorPayoutReview.ApprovalBlockers(input.Checks, review, input.TaxStatement, DateTime.UtcNow);
+        var blockers = CreatorPayoutReview.ApprovalBlockers(input.Checks, review, input.TaxStatement, DateTime.UtcNow, existing);
         var cents = payout.Request.RemunerationEurCents;
         if (blockers.Count > 0)
             return existing == null
@@ -44,7 +44,7 @@ public static class CreatorPayoutCheckFlow
                 CreatorPayoutReview.Reference(payout.InvoiceNumber),
                 payout.AccountId, CreatorPayoutReview.PayoutReviewKind, null, 0, null,
                 $"Creator payout approved, document {payout.InvoiceNumber}",
-                Details(input, reviewerId),
+                CreatorPayoutReview.DetailsJson(input, reviewerId, review!.Id),
                 payout.Request.Id));
             return CreatorPayoutMessages.Approved(payout.InvoiceNumber, cents, result);
         }
@@ -66,7 +66,7 @@ public static class CreatorPayoutCheckFlow
                 CreatorPayoutReview.RejectionReference(payout.InvoiceNumber),
                 payout.AccountId, CreatorPayoutReview.CancellationKind, null, 0, null,
                 input.Note,
-                Details(input, reviewerId),
+                CreatorPayoutReview.DetailsJson(input, reviewerId),
                 payout.Request.Id));
             return CreatorPayoutMessages.Rejected(
                 payout.InvoiceNumber, payout.Request.RemunerationEurCents, result);
@@ -76,7 +76,4 @@ public static class CreatorPayoutCheckFlow
             return $"The ledger rejected the rejection, nothing was recorded: {e.Message}";
         }
     }
-
-    private static string Details(PayoutCheckInput input, ulong reviewerId) => CreatorPayoutReview.DetailsJson(
-        input.Decision, reviewerId, input.Checks.Codes(), input.TaxStatement, input.Note);
 }

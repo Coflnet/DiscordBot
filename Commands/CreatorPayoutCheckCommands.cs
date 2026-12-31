@@ -10,6 +10,7 @@ public sealed partial class CreatorReviewCommands
         [Summary("user", "The creator's Discord user")] IUser user,
         [Summary("decision", "approve needs all seven checks, reject needs a note")]
         [Choice("approve", CreatorPayoutReview.Approve), Choice("reject", CreatorPayoutReview.Reject)] string decision,
+        [Summary("invoice_number", "Invoice number from the request")] string invoiceNumber,
         [Summary("identity", CreatorPayoutReview.TrueIf + CreatorPayoutReview.IdentityCheck)] bool identity = false,
         [Summary("sales", CreatorPayoutReview.TrueIf + CreatorPayoutReview.SalesCheck)] bool sales = false,
         [Summary("amount", CreatorPayoutReview.TrueIf + CreatorPayoutReview.AmountCheck)] bool amount = false,
@@ -20,8 +21,7 @@ public sealed partial class CreatorReviewCommands
         [Summary("tax_statement", "Outside DE: where the written tax statement is filed")]
         [MaxLength(CreatorPayoutReview.MaxTaxStatementLength)] string taxStatement = "",
         [Summary("note", "Required to reject. No personal data")]
-        [MaxLength(CreatorPayoutReview.MaxNoteLength)] string note = "",
-        [Summary("invoice_number", "Needed only if several are open")] string invoiceNumber = "")
+        [MaxLength(CreatorPayoutReview.MaxNoteLength)] string note = "")
     {
         if (!await RequireReviewer())
             return;
@@ -30,8 +30,8 @@ public sealed partial class CreatorReviewCommands
         {
             var input = new PayoutCheckInput(decision,
                 new(identity, sales, amount, payeeAccount, sanctions, tax, rights),
-                taxStatement.Trim(), note.Trim(), invoiceNumber.Trim());
-            await FollowupAsync(await CheckPayout(user.Id, input),
+                taxStatement.Trim(), note.Trim());
+            await FollowupAsync(await CheckPayout(user.Id, invoiceNumber.Trim(), input),
                 ephemeral: true, allowedMentions: AllowedMentions.None);
         }
         catch (Exception e)
@@ -43,11 +43,9 @@ public sealed partial class CreatorReviewCommands
     }
 
     /// <summary>Returns the reply for the reviewer.</summary>
-    private async Task<string> CheckPayout(ulong userId, PayoutCheckInput input)
+    private async Task<string> CheckPayout(ulong userId, string invoiceNumber, PayoutCheckInput input)
     {
-        var error = (input.InvoiceNumber.Length == 0
-                ? null
-                : CreatorPayoutDocumentService.ValidateInvoiceNumber(input.InvoiceNumber))
+        var error = CreatorPayoutDocumentService.ValidateInvoiceNumber(invoiceNumber)
             ?? CreatorPayoutReview.ValidateInput(input.Decision, input.Note, input.TaxStatement);
         if (error != null)
             return error;
@@ -55,10 +53,10 @@ public sealed partial class CreatorReviewCommands
         if (string.IsNullOrWhiteSpace(account?.UserId))
             return "That user has not linked an account (`/update-mc-user`).";
         var ledger = await rewards.GetLedger(account.UserId);
-        var (request, selected, notFound) = CreatorPayoutDocumentService.SelectOpenRequest(ledger, input.InvoiceNumber);
+        var (request, notFound) = CreatorPayoutDocumentService.FindOpenRequest(ledger, invoiceNumber);
         if (request == null)
             return notFound!;
-        var payout = new OpenPayout(account.UserId, request, selected!);
+        var payout = new OpenPayout(account.UserId, request, invoiceNumber);
         return await CreatorPayoutCheckFlow.Decide(rewards, payout, input, Context.User.Id, ledger,
             () => onboarding.GetLatest(account.UserId));
     }

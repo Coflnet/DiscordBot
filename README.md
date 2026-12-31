@@ -59,8 +59,8 @@ tax route/country and open payout requests, each as `not checked` or `approved o
 Payout check (required by German tax rules): the reviewer checks every request by hand and
 records the result **before** sending money. Order: check, `/creator payout-check`, pay,
 `/creator payout-complete`.
-`/creator payout-check user: decision: [identity: sales: amount: payee_account: sanctions: tax: rights:] [tax_statement:] [note:] [invoice_number:]`
-(reviewer only). The seven checks:
+`/creator payout-check user: decision: invoice_number: [identity: sales: amount: payee_account: sanctions: tax: rights:] [tax_statement:] [note:]`
+(reviewer only). Both decisions require the invoice number from the request. The seven checks:
 
 1. `identity`: the name matches the verified creator and the approval is still valid.
 2. `sales`: the sales are genuine; no self-purchases, linked accounts, open refunds or chargebacks.
@@ -74,7 +74,9 @@ records the result **before** sending money. Order: check, `/creator payout-chec
 reviewed residence or tax residence is not `DE`, `tax_statement` is required too: a reference
 (never the content) to the creator's written statement on tax residence, entitlement to the fees,
 no German business establishment, and whether they act as a business. The approval is stored as
-ledger kind 7 (payout token) and can be recorded once per request.
+ledger kind 7 (payout token) with the onboarding review ID and can be recorded once per request.
+If the review changes, reject the unpaid request and ask for a new one. The bot cannot approve
+requests with tax residence `NC` because it records no withholding.
 `decision: reject` needs a `note` with the reason and appends a `Cancellation`, which releases
 the reserved amount; an approved request can still be rejected before payment. The creator is not
 messaged automatically. Do not enter personal data in `note`; it is stored in the ledger.

@@ -19,7 +19,7 @@ public static class CreatorPayoutHelp
         $"""
         **Creator payouts, in this order**
         1. The creator runs `/creator payout-request`; you get the document by DM. **Do not pay yet.**
-        2. Check it by hand and record it: `/creator payout-check`
+        2. Check it by hand. Run `/creator payout-check` with the request's `invoice_number` to approve or reject it.
         3. Only after the bot replied **Approved**: send the money.
         4. `/creator payout-complete` with the payment reference, and `paid_on` if you did not pay today.
         `/creator payout-status` shows where each open request stands.

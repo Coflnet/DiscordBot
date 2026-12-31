@@ -88,36 +88,48 @@ public static class CreatorPayoutReview
         PayoutChecks checks,
         CreatorReview? review,
         string taxStatement,
-        DateTime utcNow)
+        DateTime utcNow,
+        RewardLedgerEntryInfo? approval = null)
     {
         var blockers = checks.Missing().ToList();
-        if (review != null && NeedsTaxStatement(review) && string.IsNullOrWhiteSpace(taxStatement))
+        if (PaymentBlocker(review, utcNow, approval) is { } invalid)
+            blockers.Add($"onboarding review: {invalid}");
+        else if (review != null && NeedsTaxStatement(review) && string.IsNullOrWhiteSpace(taxStatement))
             blockers.Add("`tax_statement`: the creator is not resident in DE. Give the reference to their written "
                 + "statement covering tax residence, entitlement to the fees, no German business establishment, "
                 + "and whether they act as a business");
-        if (CreatorPayoutDocumentService.ValidateOnboarding(review, utcNow) is { } invalid)
-            blockers.Add($"onboarding review: {invalid}");
         return blockers;
     }
 
+    public static string? PaymentBlocker(CreatorReview? review, DateTime utcNow, RewardLedgerEntryInfo? approval)
+    {
+        if (approval != null)
+        {
+            using var details = JsonDocument.Parse(approval.DetailsJson ?? "{}");
+            if (!details.RootElement.TryGetProperty("onboardingReviewId", out var id)
+                || id.ValueKind != JsonValueKind.String || !id.TryGetGuid(out var recorded) || recorded != review?.Id)
+                return "The approval does not match the latest onboarding review. A new request is needed.";
+        }
+        if (review?.TaxResidenceCountry == "NC")
+            return "Tax withholding is required. The bot cannot record deductions.";
+        return CreatorPayoutDocumentService.ValidateOnboarding(review, utcNow);
+    }
+
     /// <summary>The DetailsJson of an approval or rejection; empty optional values are left out.</summary>
-    public static string DetailsJson(
-        string decision,
-        ulong reviewerId,
-        IReadOnlyList<string> checks,
-        string taxStatement,
-        string note)
+    public static string DetailsJson(PayoutCheckInput input, ulong reviewerId, Guid? onboardingReviewId = null)
     {
         var details = new Dictionary<string, object>
         {
-            ["decision"] = decision == Approve ? "approved" : "rejected",
+            ["decision"] = input.Decision == Approve ? "approved" : "rejected",
             ["reviewerDiscordId"] = reviewerId.ToString(CultureInfo.InvariantCulture),
-            ["checks"] = checks
+            ["checks"] = input.Checks.Codes()
         };
-        if (!string.IsNullOrWhiteSpace(taxStatement))
-            details["taxStatementReference"] = taxStatement.Trim();
-        if (!string.IsNullOrWhiteSpace(note))
-            details["note"] = note.Trim();
+        if (onboardingReviewId != null)
+            details["onboardingReviewId"] = onboardingReviewId;
+        if (!string.IsNullOrWhiteSpace(input.TaxStatement))
+            details["taxStatementReference"] = input.TaxStatement.Trim();
+        if (!string.IsNullOrWhiteSpace(input.Note))
+            details["note"] = input.Note.Trim();
         return JsonSerializer.Serialize(details);
     }
 
