@@ -175,12 +175,22 @@ public sealed partial class CreatorReviewCommands
                 await FollowupAsync(error, ephemeral: true);
                 return;
             }
-            var invoiceNumber = suppliedInvoice
-                ?? CreatorPayoutDocumentService.GenerateInvoiceNumber(account.UserId, DateTime.UtcNow, route);
+            var ledger = await rewards.GetLedger(account.UserId);
+            var invoiceNumber = suppliedInvoice;
+            if (invoiceNumber == null)
+            {
+                var (chosen, filed) = CreatorPayoutDocumentService.ChooseInvoiceNumber(ledger,
+                    CreatorPayoutDocumentService.GenerateInvoiceNumber(account.UserId, DateTime.UtcNow, route));
+                if (chosen == null)
+                {
+                    await FollowupAsync(CreatorPayoutMessages.AlreadyFiled(filed!, byReviewer), ephemeral: true);
+                    return;
+                }
+                invoiceNumber = chosen;
+            }
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
             if (string.IsNullOrWhiteSpace(period))
-                period = CreatorPayoutDocumentService.DefaultPeriod(
-                    await rewards.GetLedger(account.UserId), today);
+                period = CreatorPayoutDocumentService.DefaultPeriod(ledger, today);
             var reference = CreatorPayoutDocumentService.LedgerReference(invoiceNumber);
             var pdf = CreatorPayoutDocumentService.RenderPdf(new PayoutInvoiceInput(
                 invoiceNumber, today, period.Trim(), creatorName.Trim(), addressLines,
@@ -229,12 +239,7 @@ public sealed partial class CreatorReviewCommands
             if (!result.Created)
             {
                 // The ledger keeps the hash of the first PDF; a regenerated one would not match it.
-                await FollowupAsync(
-                    byReviewer
-                        ? $"A payout request for invoice `{invoiceNumber}` already exists in the ledger. Nothing new was booked and no document is attached, "
-                            + "because a regenerated PDF would not match the stored evidence hash. Use a new invoice number (cancel the existing request first if it should not be paid)."
-                        : $"A payout request was already filed today (invoice `{invoiceNumber}`). Nothing new was booked. Please contact support if it needs changing.",
-                    ephemeral: true);
+                await FollowupAsync(CreatorPayoutMessages.AlreadyFiled(invoiceNumber, byReviewer), ephemeral: true);
                 return;
             }
 
@@ -290,7 +295,7 @@ public sealed partial class CreatorReviewCommands
         }
     }
 
-    [SlashCommand("payout-status", "Show a creator's payout balance and open payout requests")]
+    [SlashCommand("payout-status", "Reviewer: balance, open payout requests, next step")]
     public async Task PayoutStatus(
         [Summary("user", "The creator's Discord user")] IUser user)
     {
@@ -319,11 +324,12 @@ public sealed partial class CreatorReviewCommands
         }
     }
 
-    [SlashCommand("payout-complete", "Record that a booked creator payout was paid")]
+    [SlashCommand("payout-complete", "Reviewer, step 4: record the sent payment. Needs an approved payout-check")]
     public async Task PayoutComplete(
         [Summary("user", "The creator's Discord user")] IUser user,
         [Summary("payment_reference", "Namespaced payment reference, e.g. paypal:TXID or bank:REF")] string paymentReference,
-        [Summary("invoice_number", "Number of the request; optional if the creator has one open request")] string invoiceNumber = "")
+        [Summary("invoice_number", "Number of the request; optional if the creator has one open request")] string invoiceNumber = "",
+        [Summary("paid_on", "Day the money was sent, yyyy-MM-dd; default: today (Europe/Berlin)")] string paidOn = "")
     {
         if (!await RequireReviewer())
             return;
@@ -344,22 +350,17 @@ public sealed partial class CreatorReviewCommands
                 await FollowupAsync("That user has not linked an account (`/update-mc-user`).", ephemeral: true);
                 return;
             }
-            var (request, selected, notFound) = CreatorPayoutDocumentService.SelectOpenRequest(
-                await rewards.GetLedger(account.UserId), invoiceNumber);
-            if (request == null)
+            var (completion, refused) = CreatorPayoutCompletion.Plan(
+                await rewards.GetLedger(account.UserId), account.UserId,
+                invoiceNumber, paymentReference, paidOn, DateTime.UtcNow);
+            if (completion == null)
             {
-                await FollowupAsync(notFound!, ephemeral: true);
+                await FollowupAsync(refused!, ephemeral: true);
                 return;
             }
-            invoiceNumber = selected!;
             try
             {
-                await rewards.RecordPayout(new RewardGrantRequest(
-                    CreatorPayoutDocumentService.PayoutReference(invoiceNumber),
-                    account.UserId, 5, null, -request.RemunerationEurCents, null,
-                    $"Creator payout paid, document {invoiceNumber}",
-                    CreatorPayoutDocumentService.BuildPayoutDetailsJson(paymentReference),
-                    request.Id));
+                await rewards.RecordPayout(completion.Entry);
             }
             catch (HttpRequestException e)
             {
@@ -369,7 +370,8 @@ public sealed partial class CreatorReviewCommands
             var balance = await rewards.GetBalance(account.UserId);
             await FollowupAsync(
                 CreatorPayoutMessages.PayoutCompleteReply(
-                    request.RemunerationEurCents, invoiceNumber, paymentReference, balance),
+                    -completion.Entry.RemunerationEurCents, completion.InvoiceNumber, paymentReference,
+                    completion.PaidOn, balance, completion.CheckedOn),
                 ephemeral: true);
         }
         catch (Exception e)

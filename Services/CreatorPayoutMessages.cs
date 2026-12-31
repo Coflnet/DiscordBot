@@ -56,7 +56,7 @@ public static class CreatorPayoutMessages
         string? requestedBy = null,
         PayoutRoute? route = null) =>
         $"""
-        Pay **{Eur(cents)} EUR** to {Safe(creatorName)}
+        Payout request, not checked yet: **{Eur(cents)} EUR** for {Safe(creatorName)}
         Invoice number: `{invoiceNumber}`
         ```
         {string.Join("\n", bankLines.Select(Safe))}
@@ -66,7 +66,7 @@ public static class CreatorPayoutMessages
         Ledger reference: `{ledgerReference}`{(alreadyExisted ? " (already existed)" : "")}
         PDF sha256: `{sha256}`
         Remaining available balance: **{Eur(remainingAvailableCents)} EUR**{(requestedBy == null ? "" : $"\nRequested by: {requestedBy}")}
-        Pay the creator, then run `/creator payout-complete`.
+        **Do not pay yet.** Check the request first and record it with `/creator payout-check`. Pay only after approval, then run `/creator payout-complete`. All steps: `/creator payout-help`.
         """;
 
     public static string RequestedBy(ulong requesterId, ulong targetId) =>
@@ -85,12 +85,85 @@ public static class CreatorPayoutMessages
         long paidCents,
         string invoiceNumber,
         string paymentReference,
-        RewardBalanceInfo balance) =>
+        DateOnly paidOn,
+        RewardBalanceInfo balance,
+        DateOnly? checkedOn = null) =>
         $"""
         Booked as paid: **{Eur(paidCents)} EUR** for invoice `{invoiceNumber}`
         Payment reference: `{paymentReference.Trim()}`
+        Paid on: {CreatorPayoutReview.Day(paidOn)}{PaidBeforeCheck(paidOn, checkedOn)}
         New balance: outstanding {Eur(balance.OutstandingEurCents)} EUR, reserved {Eur(balance.ReservedEurCents)} EUR, available {Eur(balance.AvailableEurCents)} EUR
         """;
+
+    public static string AlreadyFiled(string invoiceNumber, bool byReviewer) => byReviewer
+        ? $"A payout request for invoice `{invoiceNumber}` already exists in the ledger. Nothing new was booked and no document is attached, "
+            + "because a regenerated PDF would not match the stored evidence hash. Use a new invoice number (cancel the existing request first if it should not be paid)."
+        : $"A payout request was already filed today (invoice `{invoiceNumber}`). Nothing new was booked. Please contact support if it needs changing.";
+
+    public const string CheckOutcomeUnknown =
+        "The payout check could not be completed. Run `/creator payout-status` to see whether it was recorded before you pay anything.";
+
+    public static string Approved(string invoiceNumber, long cents, RewardGrantResult result) =>
+        $"""
+        {(result.Created ? "**Approved**" : "**Already approved**, nothing new was recorded")}: **{Eur(cents)} EUR** for invoice `{invoiceNumber}`
+        Recorded: {Time(result.Entry.CreatedAt)}
+        Next step: pay the creator, then run `/creator payout-complete`.
+        """;
+
+    public static string AlreadyApproved(string invoiceNumber, long cents, DateTime approvedAt) =>
+        $"""
+        **Already approved**, nothing new was recorded: **{Eur(cents)} EUR** for invoice `{invoiceNumber}`
+        Recorded: {Time(approvedAt)}
+        Next step: pay the creator if not done yet, then run `/creator payout-complete`. To stop the payout use decision `reject`, only if no money was sent yet.
+        """;
+
+    public static string Rejected(string invoiceNumber, long cents, RewardGrantResult result) =>
+        $"""
+        {(result.Created ? "**Rejected**" : "**Already rejected**, nothing new was recorded")}: **{Eur(cents)} EUR** for invoice `{invoiceNumber}`
+        Recorded: {Time(result.Entry.CreatedAt)}
+        Next step: do not pay. A rejection is right only if no money was sent yet. The reserved amount is available again. The creator was **not** messaged, tell them yourself.
+        """;
+
+    public static string ApprovalRefused(IEnumerable<string> blockers) =>
+        $"Not approved, nothing was recorded. Missing or failed:\n- {string.Join("\n- ", blockers)}";
+
+    public static string ApprovedButNowBlocked(string invoiceNumber, DateTime approvedAt, IEnumerable<string> blockers) =>
+        $"Invoice `{invoiceNumber}` was approved earlier ({Time(approvedAt)}), but now:\n- {string.Join("\n- ", blockers)}\n"
+        + "**Do not pay.** If no money was sent yet, use decision `reject` instead.";
+
+    public static string CheckRefusedByLedger(HttpRequestException error) =>
+        $"The ledger rejected the approval, nothing was recorded, do not pay: {error.Message}\n"
+        + "If the ledger service does not support payout reviews (kind 7) yet, update it first.";
+
+    public static string NotChecked(string invoiceNumber) =>
+        $"Invoice `{invoiceNumber}` has no recorded approval, nothing was booked. Check the request and run `/creator payout-check` first.";
+
+    private static string PaidBeforeCheck(DateOnly paidOn, DateOnly? checkedOn) =>
+        checkedOn == null || paidOn >= checkedOn
+            ? ""
+            : $"\n**Warning: the payment was made before the recorded check** (checked on {CreatorPayoutReview.Day(checkedOn.Value)}).";
+
+    private static string Time(DateTime recordedAt) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{CreatorPayoutReview.BerlinTime(recordedAt):yyyy-MM-dd HH:mm} (Europe/Berlin)");
+
+    private static string CheckState(IEnumerable<RewardLedgerEntryInfo> ledger, Guid requestId)
+    {
+        var approval = CreatorPayoutReview.FindApproval(ledger, requestId);
+        return approval == null
+            ? "not checked"
+            : $"approved on {CreatorPayoutReview.Day(CreatorPayoutReview.BerlinDay(approval.CreatedAt))}";
+    }
+
+    private static string NextStep(
+        IEnumerable<RewardLedgerEntryInfo> ledger, Guid requestId, CreatorReview? review)
+    {
+        if (CreatorPayoutReview.FindApproval(ledger, requestId) == null)
+            return "Next: check it, then `/creator payout-check`; do not pay yet";
+        return CreatorPayoutDocumentService.ValidateOnboarding(review, DateTime.UtcNow) is { } invalid
+            ? $"**Do not pay**: {invalid}"
+            : "Next: pay if not done yet, then `/creator payout-complete`";
+    }
 
     public static IReadOnlyList<RewardLedgerEntryInfo> OpenRequests(
         IEnumerable<RewardLedgerEntryInfo> ledger)
@@ -113,11 +186,12 @@ public static class CreatorPayoutMessages
         var route = review == null
             ? "no onboarding review"
             : $"{review.TaxDocumentRoute}, country {review.ResidenceCountry} ({review.Status})";
-        var open = OpenRequests(ledger);
+        var entries = ledger.ToList();
+        var open = OpenRequests(entries);
         var openText = open.Count == 0
             ? "none"
-            : string.Join("\n", open.Select(item =>
-                $"- `{item.Reference}` {Eur(item.RemunerationEurCents)} EUR"));
+            : "\n" + string.Join("\n", open.Select(item =>
+                $"- `{item.Reference}` {Eur(item.RemunerationEurCents)} EUR: {CheckState(entries, item.Id)}. {NextStep(entries, item.Id, review)}"));
         return $"""
             **Creator payout status (EUR)**
             Pending: **{Eur(balance.PendingEurCents)}**

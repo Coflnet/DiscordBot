@@ -166,21 +166,7 @@ public sealed class RewardCommands(
             var rewardAccountId = RecipientId(email);
             var balance = await rewards.GetBalance(rewardAccountId);
             var entries = await rewards.GetLedger(rewardAccountId);
-            var recent = entries
-                .OrderByDescending(entry => entry.CreatedAt)
-                .Take(10)
-                .Select(entry =>
-                    $"`{entry.Id}` kind {entry.Kind} **{entry.RemunerationEurCents} EUR cents** `{entry.Reference}` — {entry.Reason} ({entry.CreatedAt:yyyy-MM-dd})")
-                .ToList();
-            var summary =
-                $"Account `{rewardAccountId}`\n" +
-                $"Pending: **{balance.PendingEurCents} EUR cents**\n" +
-                $"Outstanding: **{balance.OutstandingEurCents} EUR cents**\n" +
-                $"Available: **{balance.AvailableEurCents} EUR cents**\n" +
-                $"Payout threshold: **{balance.PayoutThresholdEurCents} EUR cents**\n\n" +
-                (recent.Count == 0
-                    ? "No ledger entries yet."
-                    : string.Join('\n', recent));
+            var summary = QuerySummary(rewardAccountId, balance, entries);
             await FollowupAsync(summary, ephemeral: true);
         }
         catch (Exception exception)
@@ -247,6 +233,39 @@ public sealed class RewardCommands(
                 ephemeral: true);
         }
     }
+
+    private const int QueryReasonLength = 80;
+    private const int MessageLimit = 2000;
+
+    /// <summary>Balance and the newest entries, as many as fit into one Discord message.</summary>
+    internal static string QuerySummary(
+        string rewardAccountId,
+        RewardBalanceInfo balance,
+        IEnumerable<RewardLedgerEntryInfo> entries)
+    {
+        var summary =
+            $"Account `{rewardAccountId}`\n" +
+            $"Pending: **{balance.PendingEurCents} EUR cents**\n" +
+            $"Outstanding: **{balance.OutstandingEurCents} EUR cents**\n" +
+            $"Available: **{balance.AvailableEurCents} EUR cents**\n" +
+            $"Payout threshold: **{balance.PayoutThresholdEurCents} EUR cents**\n";
+        var recent = entries.OrderByDescending(entry => entry.CreatedAt).Take(10).Select(QueryLine).ToList();
+        if (recent.Count == 0)
+            return summary + "\nNo ledger entries yet.";
+        foreach (var line in recent)
+        {
+            if (summary.Length + line.Length + 1 > MessageLimit)
+                break;
+            summary += "\n" + line;
+        }
+        return summary;
+    }
+
+    private static string QueryLine(RewardLedgerEntryInfo entry) =>
+        $"`{entry.Id}` kind {entry.Kind} **{entry.RemunerationEurCents} EUR cents** `{entry.Reference}` — {Shorten(entry.Reason)} ({entry.CreatedAt:yyyy-MM-dd})";
+
+    private static string Shorten(string reason) =>
+        reason.Length <= QueryReasonLength ? reason : reason[..(QueryReasonLength - 1)] + "…";
 
     internal static string RecipientId(string recipient)
     {

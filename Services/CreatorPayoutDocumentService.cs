@@ -115,6 +115,30 @@ public static class CreatorPayoutDocumentService
             $"{(route ?? PayoutRoute.UkSelfBilling).NumberPrefix}-{utcNow:yyyyMMdd}-{Sha256Hex(System.Text.Encoding.UTF8.GetBytes(rewardAccountId))[..6].ToUpperInvariant()}");
 
     /// <summary>
+    /// The generated number, or after rejections the first free suffix `-2`, `-3`, ... Without a
+    /// number, `Filed` names the request of that day that is still open or was paid.
+    /// </summary>
+    public static (string? Number, string? Filed) ChooseInvoiceNumber(
+        IEnumerable<RewardLedgerEntryInfo> ledger,
+        string generated)
+    {
+        var entries = ledger.ToList();
+        var taken = generated;
+        for (var attempt = 1; ; attempt++)
+        {
+            var number = attempt == 1 ? generated : $"{generated}-{attempt}";
+            if (ValidateInvoiceNumber(number) != null)
+                return (null, taken);
+            var request = entries.FirstOrDefault(item => item.Kind == 4 && item.Reference == LedgerReference(number));
+            if (request == null)
+                return (number, null);
+            if (!entries.Any(item => item.Kind == 6 && item.RelatedEntryId == request.Id))
+                return (null, number);
+            taken = number;
+        }
+    }
+
+    /// <summary>
     /// Reviewer: any target and an optional own invoice number. Everyone else: only themselves, generated number.
     /// </summary>
     public static bool IsAuthorizedForPayoutRequest(
@@ -257,8 +281,12 @@ public static class CreatorPayoutDocumentService
         return json;
     }
 
-    public static string BuildPayoutDetailsJson(string paymentReference) =>
-        JsonSerializer.Serialize(new { paymentReference = paymentReference.Trim() });
+    public static string BuildPayoutDetailsJson(string paymentReference, DateOnly paidOn) =>
+        JsonSerializer.Serialize(new
+        {
+            paymentReference = paymentReference.Trim(),
+            paidOn = CreatorPayoutReview.Day(paidOn)
+        });
 
     /// <summary>The machine-readable booking file for the accounting tool. Contains no creator identity.</summary>
     public static string BuildBookingJson(
