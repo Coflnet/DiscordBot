@@ -110,8 +110,6 @@ public static class CreatorPayoutReview
                 || id.ValueKind != JsonValueKind.String || !id.TryGetGuid(out var recorded) || recorded != review?.Id)
                 return "The approval does not match the latest onboarding review. A new request is needed.";
         }
-        if (review?.TaxResidenceCountry == "NC")
-            return "Tax withholding is required. The bot cannot record deductions.";
         return CreatorPayoutDocumentService.ValidateOnboarding(review, utcNow);
     }
 

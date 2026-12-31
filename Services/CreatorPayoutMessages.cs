@@ -175,6 +175,8 @@ public static class CreatorPayoutMessages
             .ToList();
     }
 
+    private const int MaxListedRequests = 5;
+
     public static string StatusReply(
         RewardBalanceInfo balance,
         CreatorReview? review,
@@ -191,8 +193,9 @@ public static class CreatorPayoutMessages
         var open = OpenRequests(entries);
         var openText = open.Count == 0
             ? "none"
-            : "\n" + string.Join("\n", open.Select(item =>
-                $"- `{item.Reference}` {Eur(item.RemunerationEurCents)} EUR: {CheckState(entries, item.Id)}. {NextStep(entries, item.Id, review)}"));
+            : "\n" + string.Join("\n", open.Take(MaxListedRequests).Select(item =>
+                $"- `{item.Reference}` {Eur(item.RemunerationEurCents)} EUR: {CheckState(entries, item.Id)}. {NextStep(entries, item.Id, review)}"))
+                + (open.Count > MaxListedRequests ? $"\n{open.Count - MaxListedRequests} newer requests not shown, complete these first" : "");
         return $"""
             **Creator payout status (EUR)**
             Pending: **{Eur(balance.PendingEurCents)}**

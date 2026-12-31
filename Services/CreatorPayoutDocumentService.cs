@@ -209,6 +209,9 @@ public static class CreatorPayoutDocumentService
             return $"The creator's approval expired {review.ValidUntilUtc:yyyy-MM-dd}.";
         if (PayoutRoute.Unsupported(review.TaxDocumentRoute) is { } unsupported)
             return unsupported;
+        // SkyReferral CreatorOnboardingService.NonTreatyIndividualCountries
+        if (review.TaxResidenceCountry == "NC")
+            return "Tax withholding is required. The bot cannot record deductions.";
         var route = PayoutRoute.Find(review.TaxDocumentRoute)!;
         if (route.RequiredSellerType is { } seller && review.SellerType != seller)
             return $"The review is inconsistent: route {route.Route} requires a {seller} seller but the review says {review.SellerType}. Update the review.";

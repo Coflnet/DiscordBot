@@ -874,6 +874,19 @@ public class CreatorPayoutCommandsTests
             new("approve", AllChecks, statement, ""), 5, [], () => Task.FromResult<CreatorReview?>(review));
         Assert.That(reply, Does.Contain("withholding").And.Not.Contain("tax_statement").And.Not.Contain("Next step: pay"));
         Assert.That(handler.Body, Is.Null);
+        // payout-request uses the same check, for the reviewer and for the creator
+        Assert.That(CreatorPayoutDocumentService.ValidateOnboarding(review, DateTime.UtcNow), Does.Contain("withholding"));
+        Assert.That(CreatorPayoutDocumentService.ValidateOnboarding(review, DateTime.UtcNow, friendly: true), Does.Contain("contact support"));
+    }
+
+    [Test]
+    public void StatusWithManyOpenRequestsFitsIntoOneMessage()
+    {
+        var open = Enumerable.Range(1, 30).Select(i => new RewardLedgerEntryInfo(
+            Guid.NewGuid(), $"discord:payout-request:SB-2026-{i:0000}", 4, 7000, "r", DateTime.UtcNow)).ToList();
+        var status = CreatorPayoutMessages.StatusReply(new("a", "EUR", 0, 0, 210_000, 0, 7000), Resident("DE", "DE"), open);
+        Assert.That(status.Length, Is.LessThan(2000));
+        Assert.That(status, Does.Contain("SB-2026-0005").And.Contain("25 newer requests"));
     }
 
     private static RewardLedgerEntryInfo Cancelled(RewardLedgerEntryInfo request) =>
