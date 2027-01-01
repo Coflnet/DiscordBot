@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -166,6 +167,81 @@ public sealed class IssueEvidenceServiceTests
             Assert.That(DiscordHandler.EvidenceThreadWindowLimits(10, false), Is.EqualTo((0, 9)));
             Assert.That(DiscordHandler.EvidenceThreadWindowLimits(IssueEvidenceService.MaxMessages, true), Is.EqualTo((199, 0)));
         });
+    }
+
+    // Regression: SkyApi#390 linked a message with only screenshots; the explanation was in the messages before it.
+    [Test]
+    public async Task ChannelContextHasTheTwentyPreviousMessagesAndTheOnesRepliedTo()
+    {
+        var source = Message(100, replyTo: 5);
+        var history = Enumerable.Range(1, 99).Select(id => id switch
+        {
+            90 => Message(90, replyTo: 7),
+            91 => Message(91, replyTo: 90), // already part of the context
+            92 => Message(92, replyTo: 7), // same target as 90
+            93 => Message(93, replyTo: 999), // deleted
+            94 => Message(94, replyTo: 8, type: MessageType.ChannelPinnedMessage), // no reply
+            7 => Message(7, replyTo: 3), // only direct replies are followed
+            95 => Message(95, content: ""), // e.g. a join message
+            96 => Message(96, replyTo: 9, replied: Message(9, content: "sent along")),
+            _ => Message((ulong)id)
+        }).Append(source).ToDictionary(message => message.Id);
+
+        var context = await DiscordHandler.ReadChannelContext(Channel(history), source);
+
+        var expected = Enumerable.Range(80, 20).Except([95]).Concat([5, 7, 9]).Select(id => (ulong)id);
+        Assert.That(context.Select(message => message.Id), Is.EquivalentTo(expected));
+        Assert.That(context.Single(message => message.Id == 9).Content, Is.EqualTo("sent along"));
+    }
+
+    [Test]
+    public void ImagesOfTheReportComeBeforeThoseOfOtherMessages()
+    {
+        var messages = new[] { 5UL, 98UL, 99UL, 100UL, 103UL }.Select(id => Message(id)).ToList();
+
+        Assert.That(IssueEvidenceService.NearestFirst(messages, 100).Select(message => message.Id),
+            Is.EqualTo(new[] { 100UL, 99UL, 98UL, 103UL, 5UL }));
+    }
+
+    [TestCase(1920, 1080, null)]
+    [TestCase(null, null, null)]
+    [TestCase(500, 16385, "dimensions")]
+    [TestCase(8000, 6000, "dimensions")]
+    public void ImagesTheDevServerWouldRefuseThePageForAreOmitted(int? width, int? height, string? expected)
+        => Assert.That(IssueEvidenceService.DimensionRejection(width, height), Is.EqualTo(expected));
+
+    private static IUserMessage Message(ulong id, ulong? replyTo = null, MessageType? type = null,
+        string content = "text", IUserMessage? replied = null) => Stub<IUserMessage>(new()
+    {
+        ["get_Content"] = _ => content,
+        ["get_Attachments"] = _ => Array.Empty<IAttachment>(),
+        ["get_ReferencedMessage"] = _ => replied,
+        ["get_Id"] = _ => id,
+        ["get_Type"] = _ => type ?? (replyTo == null ? MessageType.Default : MessageType.Reply),
+        ["get_Reference"] = _ => replyTo == null ? null : new MessageReference(replyTo.Value)
+    });
+
+    private static IMessageChannel Channel(Dictionary<ulong, IUserMessage> history) => Stub<IMessageChannel>(new()
+    {
+        ["GetMessagesAsync"] = arguments => new[]
+        {
+            (IReadOnlyCollection<IMessage>)history.Values.Where(message => (Direction)arguments[1]! == Direction.Before && message.Id < (ulong)arguments[0]!)
+                .OrderByDescending(message => message.Id).Take((int)arguments[2]!).ToList()
+        }.ToAsyncEnumerable(),
+        ["GetMessageAsync"] = arguments => Task.FromResult((IMessage)history.GetValueOrDefault((ulong)arguments[0]!)!)
+    });
+
+    private static T Stub<T>(Dictionary<string, Func<object?[], object?>> members) where T : class
+    {
+        var stub = DispatchProxy.Create<T, InterfaceStub>();
+        ((InterfaceStub)(object)stub).Members = members;
+        return stub;
+    }
+
+    public class InterfaceStub : DispatchProxy
+    {
+        internal Dictionary<string, Func<object?[], object?>> Members = [];
+        protected override object? Invoke(MethodInfo? method, object?[]? arguments) => Members[method!.Name](arguments ?? []);
     }
 
     // Regression: /issue repo:skymodcommands created issue #435 with no evidence binding, because

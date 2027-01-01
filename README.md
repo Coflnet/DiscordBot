@@ -153,6 +153,18 @@ Other reports go to `Ekwav` for triage. A maintainer can assign the agent on Git
 If assignment or board placement fails, use the issue link in the confirmation to finish
 that step on GitHub. Running `/issue` again would create a duplicate.
 
+## Discord context of an issue
+
+`/issue` links a report message, and the DevServer agent that works on the issue gets its text and images. For a
+report in a normal channel it also gets the 20 messages before the report and every message that these or the report
+directly reply to, so an explanation sent separately from the screenshots is included. Messages after the report are
+only included if they are in a thread started on it. For a report in a thread the agent gets the thread. At most five
+images are sent, those of the report first and then those closest to it.
+
+Everyone's messages in that window are passed on, with author names and mentions replaced by opaque references (names typed in the text
+only go through the DevServer's privacy filter). Link another
+message or use a thread if the channel was used for something unrelated or private.
+
 ## Search item on auctions
 
 Right-click a message with screenshots or an item description and select Apps > `Search item on auctions`.

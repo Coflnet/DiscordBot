@@ -386,25 +386,54 @@ public partial class DiscordHandler : BackgroundService
             && IsExactAttachedThread(channelId, sourceMessageId, attached.ParentChannel.Id, attached.Id))
             thread = attached;
 
-        // A normal channel authorizes only the exact source and its attached
-        // thread. It never authorizes adjacent channel history. If the command
-        // ran inside a thread, only that exact thread is used.
+        // A normal channel authorizes the source, its attached thread and the bounded context
+        // before it (see ReadChannelContext). If the command ran inside a thread, only that
+        // exact thread is used.
         if (thread == null)
-            return afterMessageId == 0 ? [source] : [];
+            return afterMessageId == 0 ? [.. await ReadChannelContext(channel, source), source] : [];
         if (afterMessageId != 0)
         {
             var later = await thread.GetMessagesAsync(afterMessageId, Direction.After, limit).FlattenAsync();
             return later.OrderBy(message => message.Id).Take(limit).ToList();
         }
 
-        var (priorLimit, initialLaterLimit) = EvidenceThreadWindowLimits(limit, sourceIsInThread);
+        IReadOnlyList<IMessage> context = sourceIsInThread ? [] : await ReadChannelContext(channel, source);
+        var (priorLimit, initialLaterLimit) = EvidenceThreadWindowLimits(limit - context.Count, sourceIsInThread);
         List<IMessage> prior = priorLimit == 0 ? [] : (await thread.GetMessagesAsync(sourceMessageId, Direction.Before, priorLimit).FlattenAsync())
             .OrderBy(message => message.Id).TakeLast(priorLimit).ToList();
         var laterLimit = initialLaterLimit + (priorLimit - prior.Count);
         List<IMessage> after = laterLimit == 0 ? [] : (await thread.GetMessagesAsync(sourceMessageId, Direction.After, laterLimit).FlattenAsync())
             .OrderBy(message => message.Id).Take(laterLimit).ToList();
-        return prior.Concat([source]).Concat(after).OrderBy(message => message.Id).Take(limit).ToList();
+        return context.Concat(prior).Concat([source]).Concat(after).OrderBy(message => message.Id).Take(limit).ToList();
     }
+
+    internal const int ChannelContextMessages = 20;
+
+    /// <summary>
+    /// The channel messages right before the report, plus the messages that they and the report reply to.
+    /// Reports are often split over several messages, e.g. the explanation first and then the screenshots.
+    /// </summary>
+    internal static async Task<IReadOnlyList<IMessage>> ReadChannelContext(IMessageChannel channel, IMessage source)
+    {
+        var previous = (await channel.GetMessagesAsync(source.Id, Direction.Before, ChannelContextMessages).FlattenAsync()).ToList();
+        var known = previous.Select(message => message.Id).Append(source.Id).ToHashSet();
+        var context = new List<IMessage>(previous);
+        foreach (var message in previous.Append(source))
+        {
+            if (message.Type != MessageType.Reply || message.Reference?.MessageId is not { IsSpecified: true } repliedTo || !known.Add(repliedTo.Value))
+                continue;
+            // Discord sends the replied-to message along; the request is only needed if it is missing.
+            var replied = (message as IUserMessage)?.ReferencedMessage ?? await channel.GetMessageAsync(repliedTo.Value);
+            if (replied != null)
+                context.Add(replied);
+        }
+        return context.Where(HasEvidence).ToList();
+    }
+
+    // Joins, pins and embed-only bot replies arrive empty. The DevServer reports a page of mostly
+    // empty messages as unreadable, so they must not count as context.
+    private static bool HasEvidence(IMessage message) =>
+        !string.IsNullOrWhiteSpace(message.Content) || message.Attachments.Any(GithubCommands.IsPublicIssueImage);
 
     internal static bool IsExactAttachedThread(ulong boundChannelId, ulong sourceMessageId, ulong candidateParentId, ulong candidateThreadId) =>
         candidateParentId == boundChannelId && candidateThreadId == sourceMessageId;

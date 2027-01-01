@@ -167,6 +167,7 @@ public sealed class IssueEvidenceService
         var totalText = 0;
         var totalImage = 0;
         var pageMessageIds = rawMessages.Select(message => message.Id).ToHashSet();
+        var included = new List<IMessage>();
         foreach (var message in rawMessages.OrderBy(value => value.Id))
         {
             var content = SanitizeDiscordReferences(message.Content ?? "", bindingDigest);
@@ -183,10 +184,15 @@ public sealed class IssueEvidenceService
             messages.Add(new(message.Id.ToString(), Reference("author", message.Author.Id.ToString(), bindingDigest),
                 message.CreatedAt.UtcDateTime.ToString("O"), content,
                 reply?.IsSpecified == true && pageMessageIds.Contains(reply.Value.Value) ? reply.Value.Value.ToString() : ""));
+            included.Add(message);
+        }
+        foreach (var message in NearestFirst(included, sourceId))
+        {
             foreach (var attachment in message.Attachments)
             {
                 if (images.Count >= MaxImages) { omittedImages++; omittedImageBytes += (int)Math.Min(attachment.Size, int.MaxValue); continue; }
-                var metadataRejection = GithubCommands.PublicIssueImageRejection(attachment.Size, attachment.ContentType, attachment.Url);
+                var metadataRejection = GithubCommands.PublicIssueImageRejection(attachment.Size, attachment.ContentType, attachment.Url)
+                    ?? DimensionRejection(attachment.Width, attachment.Height);
                 if (metadataRejection != null)
                 {
                     logger.LogInformation("Discord evidence image rejected: metadata_{Reason}", metadataRejection);
@@ -215,6 +221,15 @@ public sealed class IssueEvidenceService
             bindingDigest, messages, images, next, complete,
             new(omittedMessages, omittedText, omittedImages, omittedImageBytes));
     }
+
+    // The DevServer refuses the whole page if one image exceeds these limits.
+    internal static string? DimensionRejection(int? width, int? height) =>
+        width > 16384 || height > 16384 || (long?)width * height > 40_000_000 ? "dimensions" : null;
+
+    // The image limits apply to the whole page: screenshots of the report itself must never lose
+    // their place to those of the messages around it.
+    internal static IEnumerable<IMessage> NearestFirst(IEnumerable<IMessage> messages, ulong sourceId) =>
+        messages.OrderBy(message => message.Id > sourceId ? message.Id - sourceId : sourceId - message.Id);
 
     internal string SanitizeDiscordReferences(string value, string scope)
     {
